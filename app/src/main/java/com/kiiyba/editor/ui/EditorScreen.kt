@@ -9,8 +9,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -72,7 +72,8 @@ import kotlinx.coroutines.withContext
 private enum class Panel { LAYER, EXPORT }
 
 /**
- * Landscape layout:  [ rail ][ timeline 2/3 ][ preview 1/3 ]
+ * Landscape layout:  [ timeline 2/3 over toolbar ][ preview 1/3 ]
+ * Panels rise from the toolbar over the timeline; the preview keeps the full screen height.
  * Panels slide out from the rail over the timeline and tuck away again.
  */
 @UnstableApi
@@ -128,12 +129,14 @@ fun EditorScreen() {
             .safeDrawingPadding()
     ) {
         Box(Modifier.weight(2f).fillMaxHeight()) {
-            Row(Modifier.fillMaxSize()) {
-                // ---------- Rail ----------
-                Column(
-                    Modifier.width(58.dp).fillMaxHeight().background(Palette.Bg).padding(vertical = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+            Column(Modifier.fillMaxSize()) {
+                Timeline(state, engine, Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(12.dp)))
+
+                // ---------- Toolbar ----------
+                Row(
+                    Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     RailButton(Glyph.ADD_VIDEO) {
                         picker.launch(PickVisualMediaRequest(PickVisualMedia.VideoOnly))
@@ -143,6 +146,7 @@ fun EditorScreen() {
                         state.addText(engine.playhead)
                         panel = Panel.LAYER; lastPanel = Panel.LAYER
                     }
+                    ToolbarDivider()
                     RailButton(Glyph.SPLIT, enabled = state.selected != null) {
                         val id = state.selectedId ?: return@RailButton
                         if (!state.split(id, engine.playhead)) {
@@ -153,18 +157,17 @@ fun EditorScreen() {
                     Spacer(Modifier.weight(1f))
                     RailButton(Glyph.EXPORT, active = panel == Panel.EXPORT, accent = true) { openPanel(Panel.EXPORT) }
                 }
-                Timeline(state, engine, Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(12.dp)))
             }
 
             // ---------- Sliding panel ----------
             SlidingPanel(
                 visible = panel != null,
-                modifier = Modifier.align(Alignment.CenterStart).padding(start = 62.dp, top = 8.dp, bottom = 8.dp),
+                modifier = Modifier.align(Alignment.BottomStart).padding(start = 8.dp, top = 8.dp, bottom = 60.dp),
             ) {
                 val shape = RoundedCornerShape(16.dp)
                 Box(
                     Modifier
-                        .width(290.dp)
+                        .width(320.dp)
                         .fillMaxHeight()
                         .clip(shape)
                         .background(Palette.Surface.copy(alpha = 0.97f))
@@ -203,11 +206,16 @@ fun EditorScreen() {
 }
 
 @Composable
+private fun ToolbarDivider() {
+    Box(Modifier.padding(horizontal = 6.dp).width(1.dp).height(22.dp).background(Palette.Line))
+}
+
+@Composable
 private fun SlidingPanel(visible: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
     AnimatedVisibility(
         visible = visible,
-        enter = slideInHorizontally(tween(220)) { -it / 4 } + fadeIn(tween(180)),
-        exit = slideOutHorizontally(tween(180)) { -it / 4 } + fadeOut(tween(140)),
+        enter = slideInVertically(tween(220)) { it / 5 } + fadeIn(tween(180)),
+        exit = slideOutVertically(tween(180)) { it / 5 } + fadeOut(tween(140)),
         modifier = modifier,
     ) { content() }
 }
