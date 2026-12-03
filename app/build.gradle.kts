@@ -12,8 +12,8 @@ android {
         applicationId = "com.kiiyba.editor"
         minSdk = 29
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.5.1"
+        versionCode = 9
+        versionName = "0.5.2"
     }
 
     // A fixed signing key kept in the repo, so every build (here or on GitHub)

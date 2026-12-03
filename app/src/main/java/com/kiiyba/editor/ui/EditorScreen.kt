@@ -126,8 +126,9 @@ fun ProjectEditor(projectId: String, onClose: () -> Unit) {
 }
 
 /**
- * Landscape layout:  [ timeline 2/3 over toolbar ][ preview 1/3 ]
- * Panels rise from the toolbar over the timeline; the preview keeps the full screen height.
+ * Landscape layout:  [ toolbar over timeline 2/3 ][ preview 1/3 ]
+ * Toolbar on top: thumbs rest there, and it keeps the ruler away from the
+ * phone's pull-down shade. Panels drop down from the toolbar over the timeline; the preview keeps the full screen height.
  * Panels slide out from the rail over the timeline and tuck away again.
  */
 @UnstableApi
@@ -211,12 +212,6 @@ fun EditorScreen(
     ) {
         Box(Modifier.weight(2f).fillMaxHeight()) {
             Column(Modifier.fillMaxSize()) {
-                Timeline(
-                    state, engine, Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(12.dp)),
-                    onTapOutsidePanel = { panel = null },
-                    onOpenLayer = { panel = Panel.LAYER; lastPanel = Panel.LAYER },
-                )
-
                 // ---------- Toolbar ----------
                 Row(
                     Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 6.dp),
@@ -262,12 +257,17 @@ fun EditorScreen(
                     ToolbarDivider()
                     RailButton(Glyph.EXPORT, active = panel == Panel.EXPORT, accent = true) { openPanel(Panel.EXPORT) }
                 }
+                Timeline(
+                    state, engine, Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(12.dp)),
+                    onTapOutsidePanel = { panel = null },
+                    onOpenLayer = { panel = Panel.LAYER; lastPanel = Panel.LAYER },
+                )
             }
 
             // ---------- Sliding panel ----------
             SlidingPanel(
                 visible = panel != null,
-                modifier = Modifier.align(Alignment.BottomStart).padding(start = 8.dp, top = 8.dp, bottom = 60.dp),
+                modifier = Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 60.dp, bottom = 8.dp),
             ) {
                 val shape = RoundedCornerShape(16.dp)
                 Box(
@@ -319,8 +319,8 @@ private fun ToolbarDivider() {
 private fun SlidingPanel(visible: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
     AnimatedVisibility(
         visible = visible,
-        enter = slideInVertically(tween(220)) { it / 5 } + fadeIn(tween(180)),
-        exit = slideOutVertically(tween(180)) { it / 5 } + fadeOut(tween(140)),
+        enter = slideInVertically(tween(220)) { -it / 5 } + fadeIn(tween(180)),
+        exit = slideOutVertically(tween(180)) { -it / 5 } + fadeOut(tween(140)),
         modifier = modifier,
     ) { content() }
 }

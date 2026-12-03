@@ -36,7 +36,7 @@ class EditorScreenTest {
         rule.mainClock.advanceTimeBy(500)
         ShadowLooper.idleMainLooper()
 
-        // Timeline occupies the left 2/3; rows begin under a 30dp ruler.
+        // Timeline occupies the left 2/3, under the toolbar; rows begin under a 30dp ruler.
         for (row in 0..1) {
             val clip = state.layers[row]
             state.selectedId = clip.id
@@ -45,7 +45,7 @@ class EditorScreenTest {
                 val dp = density
                 val tlW = width * 2f / 3f
                 val labelW = 116 * dp
-                val rowY = (30 + 46 * row + 23) * dp
+                val rowY = (56 + 30 + 46 * row + 23) * dp // toolbar (56dp) is above the timeline
                 val px = (tlW - labelW) / (state.totalMs * 1.12f)
                 val left = labelW + clip.startMs * px + 4 * dp
                 val right = labelW + clip.endMs * px - 4 * dp
