@@ -53,7 +53,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
@@ -206,7 +208,7 @@ fun Timeline(state: EditorState, engine: PreviewEngine, modifier: Modifier = Mod
                                     if (z != 1f) {
                                         val cx = e.calculateCentroid().x - labelWpx
                                         val msAt = (cx + scrollX) / pxNow
-                                        val newPx = (pxNow * z).coerceIn(fit * 0.5f, 1.5f)
+                                        val newPx = (pxNow * z).coerceIn(fit * 0.5f, max(1.5f, fit))
                                         zoom = newPx
                                         scrollX = (msAt * newPx - cx).coerceAtLeast(0f)
                                     }
@@ -442,32 +444,38 @@ private fun Handle(modifier: Modifier) {
 @Composable
 private fun Ruler(px: Float, scrollX: Float, modifier: Modifier) {
     val measurer = rememberTextMeasurer()
-    val labelStyle = TextStyle(color = Palette.TextLo, fontSize = 10.sp)
-    Canvas(modifier.background(Palette.Surface)) {
-        val steps = longArrayOf(100, 250, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000)
-        val major = steps.firstOrNull { it * px >= 64.dp.toPx() } ?: 60000L
-        val minor = major / 5
-        val showMinor = minor * px >= 7.dp.toPx()
-        val unit = if (showMinor) minor else major
-        val firstMs = (scrollX / px / unit).toLong() * unit
-        val lastMs = ((scrollX + size.width) / px).toLong() + unit
-        var t = firstMs
-        while (t <= lastMs) {
-            val x = t * px - scrollX
-            val isMajor = t % major == 0L
-            val h = if (isMajor) size.height * 0.38f else size.height * 0.18f
-            drawLine(
-                if (isMajor) Palette.TextLo else Palette.Line,
-                Offset(x, size.height - h), Offset(x, size.height), 1.dp.toPx(),
-            )
-            if (isMajor) {
-                val label = if (major < 1000) formatTime(t) else formatTime(t).substringBefore('.')
-                drawText(measurer, label, Offset(x + 4.dp.toPx(), 3.dp.toPx()), labelStyle)
-            }
-            t += unit
+    Canvas(modifier.background(Palette.Surface)) { drawRuler(px, scrollX, measurer) }
+}
+
+private val RulerLabelStyle = TextStyle(color = Palette.TextLo, fontSize = 10.sp)
+
+/** Tick marks + time labels. Separate from the composable so it can be tested on its own. */
+internal fun DrawScope.drawRuler(px: Float, scrollX: Float, measurer: TextMeasurer) {
+    val steps = longArrayOf(100, 250, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000)
+    val major = steps.firstOrNull { it * px >= 64.dp.toPx() } ?: 60000L
+    val minor = major / 5
+    val showMinor = minor * px >= 7.dp.toPx()
+    val unit = if (showMinor) minor else major
+    val firstMs = (scrollX / px / unit).toLong() * unit
+    val lastMs = ((scrollX + size.width) / px).toLong() + unit
+    var t = firstMs
+    while (t <= lastMs) {
+        val x = t * px - scrollX
+        val isMajor = t % major == 0L
+        val h = if (isMajor) size.height * 0.38f else size.height * 0.18f
+        drawLine(
+            if (isMajor) Palette.TextLo else Palette.Line,
+            Offset(x, size.height - h), Offset(x, size.height), 1.dp.toPx(),
+        )
+        // Measure first, then only draw labels that fit on screen. (Asking the text
+        // drawer to lay out a label past the edge gives it negative space -> crash.)
+        val lx = x + 4.dp.toPx()
+        if (isMajor && lx >= 0f && lx < size.width) {
+            val label = if (major < 1000) formatTime(t) else formatTime(t).substringBefore('.')
+            val layout = measurer.measure(label, RulerLabelStyle)
+            if (lx + layout.size.width <= size.width) drawText(layout, topLeft = Offset(lx, 3.dp.toPx()))
         }
+        t += unit
     }
 }
 
-@Suppress("unused")
-private val unusedSpacer: @Composable () -> Unit = { Spacer(Modifier) }

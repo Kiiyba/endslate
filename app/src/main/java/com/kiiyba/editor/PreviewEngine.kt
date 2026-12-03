@@ -125,4 +125,12 @@ class PreviewEngine(context: Context) {
     }
 
     fun release() = player.release()
+
+    companion object {
+        @androidx.compose.runtime.Composable
+        fun remember(): PreviewEngine {
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            return androidx.compose.runtime.remember { PreviewEngine(ctx) }
+        }
+    }
 }

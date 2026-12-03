@@ -78,11 +78,12 @@ private enum class Panel { LAYER, EXPORT }
  */
 @UnstableApi
 @Composable
-fun EditorScreen() {
+fun EditorScreen(
+    state: EditorState = remember { EditorState() },
+    engine: PreviewEngine = PreviewEngine.remember(),
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val state = remember { EditorState() }
-    val engine = remember { PreviewEngine(context) }
     DisposableEffect(Unit) { onDispose { engine.release() } }
 
     var panel by remember { mutableStateOf<Panel?>(null) }
