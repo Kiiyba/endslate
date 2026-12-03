@@ -245,7 +245,7 @@ fun Timeline(state: EditorState, engine: PreviewEngine, modifier: Modifier = Mod
                             scrollX = scrollX,
                             modifier = Modifier.offset { IntOffset(0, (y - scrollY).roundToInt()) },
                             onSelect = { state.selectedId = layer.id },
-                            onToggleVisible = { state.update(layer.id) { it.copy(visible = !it.visible) } },
+                            onToggleVisible = { state.toggleVisible(layer.id) },
                             labelDrag = Modifier.pointerInput(layer.id) {
                                 detectVerticalDragGestures(
                                     onDragStart = {

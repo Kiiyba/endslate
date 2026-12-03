@@ -30,7 +30,7 @@ object Palette {
     val Text = Color(0xFFD7A143)
 }
 
-enum class Glyph { PLAY, PAUSE, ADD_VIDEO, ADD_TEXT, SPLIT, LAYER, EXPORT, TRASH, DUPLICATE, EYE, EYE_OFF, CLOSE }
+enum class Glyph { PLAY, PAUSE, ADD_VIDEO, ADD_TEXT, SPLIT, LAYER, EXPORT, TRASH, DUPLICATE, EYE, EYE_OFF, CLOSE, UNDO, REDO, NEW }
 
 /**
  * Hand-drawn line icons on a 24×24 grid. Drawing our own keeps the look consistent
@@ -93,6 +93,21 @@ fun GlyphIcon(g: Glyph, tint: Color = Palette.TextHi, size: Dp = 22.dp, modifier
                 if (g == Glyph.EYE_OFF) line(4f, 20f, 20f, 4f)
             }
             Glyph.CLOSE -> { line(6f, 6f, 18f, 18f); line(18f, 6f, 6f, 18f) }
+            Glyph.UNDO, Glyph.REDO -> {
+                // drawn as undo; redo is the mirror image
+                fun mx(x: Float) = if (g == Glyph.UNDO) x else 24f - x
+                path(mx(9f) to 6.5f, mx(4f) to 11.5f, mx(9f) to 16.5f)
+                val curve = Path().apply {
+                    moveTo(mx(4.5f) * u, 11.5f * u)
+                    lineTo(mx(14f) * u, 11.5f * u)
+                    cubicTo(mx(18f) * u, 11.5f * u, mx(20f) * u, 13.5f * u, mx(20f) * u, 18.5f * u)
+                }
+                drawPath(curve, tint, style = stroke)
+            }
+            Glyph.NEW -> {
+                rrect(5f, 3f, 14f, 18f, 2.5f)
+                line(12f, 9f, 12f, 15f); line(9f, 12f, 15f, 12f)
+            }
         }
     }
 }

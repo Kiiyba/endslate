@@ -42,8 +42,25 @@ data class Layer(
     fun activeAt(t: Long) = visible && t >= startMs && t < endMs
 }
 
-/** The whole edit. Layer list order = row order: index 0 is the top row (in front). */
-class EditorState {
+/** A frozen copy of the whole edit. Used for undo history and for saving to disk. */
+data class Project(
+    val layers: List<Layer> = emptyList(),
+    val canvasW: Int = 1080,
+    val canvasH: Int = 1920,
+    val hasCanvas: Boolean = false,
+    val nextId: Long = 1,
+    val clipCount: Int = 0,
+    val textCount: Int = 0,
+)
+
+/**
+ * The live, editable edit. Layer list order = row order: index 0 is the top row (in front).
+ *
+ * Undo works by snapshots: after each change settles, [commit] stores a frozen [Project].
+ * Undo/redo just move along that list and copy a snapshot back in. Because layers are
+ * immutable data, snapshots are cheap (they share all the unchanged layers).
+ */
+class EditorState(initial: Project = Project()) {
     val layers = mutableStateListOf<Layer>()
     var selectedId by mutableStateOf<Long?>(null)
     var canvasW by mutableIntStateOf(1080)
@@ -53,6 +70,69 @@ class EditorState {
     private var clipCount = 0
     private var textCount = 0
 
+    // ---------- history ----------
+    private val history = mutableListOf<Project>()
+    private var index = -1
+    var canUndo by mutableStateOf(false); private set
+    var canRedo by mutableStateOf(false); private set
+    /** Called with every new committed snapshot (used for autosave). */
+    var onCommitted: ((Project) -> Unit)? = null
+
+    init {
+        restore(initial)
+        history += snapshot(); index = 0
+    }
+
+    /** True if there are edits not yet recorded as an undo step. */
+    val hasPendingChanges: Boolean get() = history[index] != snapshot()
+
+    fun snapshot() = Project(layers.toList(), canvasW, canvasH, hasCanvas, nextId, clipCount, textCount)
+
+    private fun restore(p: Project) {
+        layers.clear(); layers.addAll(p.layers)
+        canvasW = p.canvasW; canvasH = p.canvasH; hasCanvas = p.hasCanvas
+        nextId = maxOf(nextId, p.nextId); clipCount = p.clipCount; textCount = p.textCount
+        if (layers.none { it.id == selectedId }) selectedId = null
+    }
+
+    private fun refresh() {
+        canUndo = index > 0
+        canRedo = index < history.lastIndex
+    }
+
+    /** Record the current state as an undo step (if anything changed since the last one). */
+    fun commit() {
+        val s = snapshot()
+        if (history[index] == s) return
+        while (history.lastIndex > index) history.removeAt(history.lastIndex) // drop redo branch
+        history += s
+        if (history.size > 100) history.removeAt(0)
+        index = history.lastIndex
+        refresh()
+        onCommitted?.invoke(s)
+    }
+
+    fun undo() {
+        commit() // capture anything not yet committed, so it can be redone
+        if (index == 0) return
+        index--
+        restore(history[index]); refresh(); onCommitted?.invoke(history[index])
+    }
+
+    fun redo() {
+        if (index >= history.lastIndex) return
+        index++
+        restore(history[index]); refresh(); onCommitted?.invoke(history[index])
+    }
+
+    /** Clear everything. Undoable, like any other edit. */
+    fun newProject() {
+        commit()
+        restore(Project(nextId = nextId))
+        commit()
+    }
+
+    // ---------- editing ----------
     val totalMs: Long get() = layers.filter { it.visible }.maxOfOrNull { it.endMs } ?: 0L
     val selected: Layer? get() = layers.firstOrNull { it.id == selectedId }
 
@@ -74,6 +154,7 @@ class EditorState {
             uri = info.uri, sourceDurationMs = info.durationMs,
         )
         layers.add(0, l)
+        commit()
     }
 
     fun addText(atMs: Long): Long {
@@ -83,6 +164,7 @@ class EditorState {
         )
         layers.add(0, l)
         selectedId = l.id
+        commit()
         return l.id
     }
 
@@ -100,6 +182,7 @@ class EditorState {
         )
         layers.add(i, right)
         selectedId = right.id
+        commit()
         return true
     }
 
@@ -109,14 +192,21 @@ class EditorState {
         val copy = layers[i].copy(id = nextId++, name = layers[i].name + " copy")
         layers.add(i, copy)
         selectedId = copy.id
+        commit()
     }
 
     fun delete(id: Long) {
         layers.removeAll { it.id == id }
         if (selectedId == id) selectedId = null
+        commit()
     }
 
-    /** Move a row up (-1) or down (+1). */
+    fun toggleVisible(id: Long) {
+        update(id) { it.copy(visible = !it.visible) }
+        commit()
+    }
+
+    /** Move a row up (-1) or down (+1). Committed when the drag ends (auto-commit). */
     fun moveRow(id: Long, delta: Int) {
         val i = layers.indexOfFirst { it.id == id }
         val j = i + delta

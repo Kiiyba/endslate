@@ -12,8 +12,8 @@ android {
         applicationId = "com.kiiyba.editor"
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.2.1"
+        versionCode = 4
+        versionName = "0.3"
     }
 
     // A fixed signing key kept in the repo, so every build (here or on GitHub)
@@ -36,6 +36,7 @@ android {
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all { t ->
+            t.forkEvery = 1 // fresh simulator per test class, so leftover video players can't interfere
             // Optional Maven mirror for Robolectric's Android jars (used on rate-limited machines).
             System.getenv("MAVEN_MIRROR")?.let { t.systemProperty("robolectric.dependency.repo.url", it) }
         }

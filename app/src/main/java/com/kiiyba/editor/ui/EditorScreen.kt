@@ -1,5 +1,6 @@
 package com.kiiyba.editor.ui
 
+import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -48,6 +49,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.flow.collectLatest
+import com.kiiyba.editor.ProjectStore
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,6 +78,17 @@ import kotlinx.coroutines.withContext
 
 private enum class Panel { LAYER, EXPORT }
 
+/** Opens the last project (if any) and saves every committed change back to disk. */
+@Composable
+fun rememberSavedEditorState(): EditorState {
+    val context = LocalContext.current
+    return remember {
+        EditorState(ProjectStore.load(context) ?: com.kiiyba.editor.Project()).apply {
+            onCommitted = { p -> runCatching { ProjectStore.save(context, p) } }
+        }
+    }
+}
+
 /**
  * Landscape layout:  [ timeline 2/3 over toolbar ][ preview 1/3 ]
  * Panels rise from the toolbar over the timeline; the preview keeps the full screen height.
@@ -79,7 +97,7 @@ private enum class Panel { LAYER, EXPORT }
 @UnstableApi
 @Composable
 fun EditorScreen(
-    state: EditorState = remember { EditorState() },
+    state: EditorState = rememberSavedEditorState(),
     engine: PreviewEngine = PreviewEngine.remember(),
 ) {
     val context = LocalContext.current
@@ -96,6 +114,21 @@ fun EditorScreen(
         delay(120)
         engine.setSegments(segments)
     }
+    // Undo checkpoint: once the edit has been still for a moment, record it.
+    // (So a whole drag, or a burst of typing, becomes one undo step.)
+    LaunchedEffect(Unit) {
+        snapshotFlow { state.snapshot() }.collectLatest {
+            delay(400)
+            state.commit()
+        }
+    }
+    // Make sure nothing is lost if the app is closed straight after an edit.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_STOP) state.commit() }
+        lifecycle.addObserver(obs)
+        onDispose { lifecycle.removeObserver(obs) }
+    }
     // Drive the playhead once per screen frame.
     LaunchedEffect(Unit) {
         var last = 0L
@@ -110,6 +143,10 @@ fun EditorScreen(
     val picker = rememberLauncherForActivityResult(PickMultipleVisualMedia(20)) { uris ->
         if (uris.isNotEmpty()) scope.launch {
             for (uri in uris) {
+                // Ask to keep access to this clip after the app restarts (needed for saved projects).
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
                 val info = runCatching { withContext(Dispatchers.IO) { readClipInfo(context, uri) } }.getOrNull()
                 if (info == null || info.durationMs <= 0) {
                     Toast.makeText(context, "Couldn't read a clip", Toast.LENGTH_SHORT).show()
@@ -156,6 +193,15 @@ fun EditorScreen(
                     }
                     RailButton(Glyph.LAYER, active = panel == Panel.LAYER) { openPanel(Panel.LAYER) }
                     Spacer(Modifier.weight(1f))
+                    RailButton(Glyph.UNDO, enabled = state.canUndo || state.hasPendingChanges) { engine.pause(); state.undo() }
+                    RailButton(Glyph.REDO, enabled = state.canRedo) { engine.pause(); state.redo() }
+                    ToolbarDivider()
+                    RailButton(Glyph.NEW, enabled = state.layers.isNotEmpty()) {
+                        engine.pause(); engine.seek(0)
+                        state.newProject()
+                        panel = null
+                        Toast.makeText(context, "New project · tap undo to get the last one back", Toast.LENGTH_SHORT).show()
+                    }
                     RailButton(Glyph.EXPORT, active = panel == Panel.EXPORT, accent = true) { openPanel(Panel.EXPORT) }
                 }
             }
@@ -305,7 +351,7 @@ private fun LayerPanel(state: EditorState, onClose: () -> Unit) {
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PanelAction(if (layer.visible) Glyph.EYE else Glyph.EYE_OFF, if (layer.visible) "Hide" else "Show") {
-                state.update(layer.id) { it.copy(visible = !it.visible) }
+                state.toggleVisible(layer.id)
             }
             PanelAction(Glyph.DUPLICATE, "Duplicate") { state.duplicate(layer.id) }
             PanelAction(Glyph.TRASH, "Delete") { state.delete(layer.id) }
