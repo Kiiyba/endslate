@@ -150,10 +150,43 @@ object ProjectStore {
                     l.uri?.let { put("uri", it.toString()) }
                     put("sourceIn", l.sourceInMs); put("sourceDuration", l.sourceDurationMs)
                     put("text", l.text)
-                    put("x", l.x.toDouble()); put("y", l.y.toDouble()); put("size", l.size.toDouble())
+                    put("tracks", JSONObject().apply {
+                        l.tracks.forEach { (prop, tr) ->
+                            put(prop.key, JSONObject().apply {
+                                put("base", tr.base.toDouble())
+                                put("keys", JSONArray().apply {
+                                    tr.keys.forEach { k -> put(JSONArray().put(k.t).put(k.v.toDouble()).put(k.ease.name)) }
+                                })
+                            })
+                        }
+                    })
                 })
             }
         })
+    }
+
+    private fun readTracks(l: JSONObject): Map<Prop, Track> {
+        val out = mutableMapOf<Prop, Track>()
+        l.optJSONObject("tracks")?.let { t ->
+            Prop.entries.forEach { prop ->
+                val o = t.optJSONObject(prop.key) ?: return@forEach
+                val keys = o.optJSONArray("keys") ?: JSONArray()
+                out[prop] = Track(
+                    base = o.optDouble("base", prop.default.toDouble()).toFloat(),
+                    keys = (0 until keys.length()).map { i ->
+                        val k = keys.getJSONArray(i)
+                        Keyframe(k.getLong(0), k.getDouble(1).toFloat(), runCatching { Ease.valueOf(k.getString(2)) }.getOrDefault(Ease.SMOOTH))
+                    },
+                )
+            }
+        }
+        // Projects saved before keyframes had plain x / y / size fields.
+        if (!l.has("tracks")) {
+            if (l.has("x")) out[Prop.X] = Track(l.getDouble("x").toFloat())
+            if (l.has("y")) out[Prop.Y] = Track(l.getDouble("y").toFloat())
+            if (l.has("size")) out[Prop.TEXT_SIZE] = Track(l.getDouble("size").toFloat())
+        }
+        return out
     }
 
     fun fromJson(o: JSONObject): Project {
@@ -171,9 +204,7 @@ object ProjectStore {
                 sourceInMs = l.optLong("sourceIn", 0),
                 sourceDurationMs = l.optLong("sourceDuration", 0),
                 text = l.optString("text", ""),
-                x = l.optDouble("x", 0.5).toFloat(),
-                y = l.optDouble("y", 0.5).toFloat(),
-                size = l.optDouble("size", 0.08).toFloat(),
+                tracks = readTracks(l),
             )
         }
         return Project(

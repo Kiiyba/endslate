@@ -67,6 +67,8 @@ import com.kiiyba.editor.EditorState
 import com.kiiyba.editor.Layer
 import com.kiiyba.editor.LayerKind
 import com.kiiyba.editor.PreviewEngine
+import com.kiiyba.editor.keyTimes
+import com.kiiyba.editor.shiftKeys
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -301,12 +303,15 @@ fun Timeline(state: EditorState, engine: PreviewEngine, modifier: Modifier = Mod
                                     delta = delta.coerceAtMost(o.durationMs - MIN_LEN_MS)
                                     delta = delta.coerceAtLeast(-o.startMs)
                                     if (o.kind == LayerKind.VIDEO) delta = delta.coerceAtLeast(-o.sourceInMs)
+                                    // keyframes are stored relative to the layer start, so shift them
+                                    // back by the same amount to keep them where they were in time
                                     state.update(o.id) {
-                                        it.copy(
+                                        o.copy(
                                             startMs = o.startMs + delta,
                                             durationMs = o.durationMs - delta,
                                             sourceInMs = if (o.kind == LayerKind.VIDEO) o.sourceInMs + delta else 0,
-                                        )
+                                            text = it.text,
+                                        ).shiftKeys(-delta)
                                     }
                                     if (o.kind == LayerKind.VIDEO) { engine.pause(); engine.seek(o.startMs + delta) }
                                 }
@@ -425,6 +430,23 @@ private fun LayerRow(
                     maxLines = 1, overflow = TextOverflow.Clip,
                     modifier = Modifier.align(Alignment.CenterStart).padding(horizontal = if (selected) 18.dp else 8.dp),
                 )
+                // keyframe markers
+                val keys = layer.keyTimes()
+                if (keys.isNotEmpty()) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        val d = 4.dp.toPx()
+                        val y = size.height - d - 2.dp.toPx()
+                        keys.forEach { k ->
+                            val kx = k * px
+                            if (kx in 0f..size.width) {
+                                val path = androidx.compose.ui.graphics.Path().apply {
+                                    moveTo(kx, y - d); lineTo(kx + d, y); lineTo(kx, y + d); lineTo(kx - d, y); close()
+                                }
+                                drawPath(path, Color.White)
+                            }
+                        }
+                    }
+                }
                 if (selected) {
                     Handle(leftHandle.align(Alignment.CenterStart))
                     Handle(rightHandle.align(Alignment.CenterEnd))

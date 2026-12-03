@@ -3,8 +3,8 @@ package com.kiiyba.editor.ui
 import android.view.LayoutInflater
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -32,6 +32,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -48,7 +49,10 @@ import com.kiiyba.editor.EditorState
 import com.kiiyba.editor.Layer
 import com.kiiyba.editor.LayerKind
 import com.kiiyba.editor.PreviewEngine
+import com.kiiyba.editor.Prop
 import com.kiiyba.editor.R
+import com.kiiyba.editor.local
+import com.kiiyba.editor.value
 import kotlin.math.roundToInt
 
 @UnstableApi
@@ -61,17 +65,47 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
                     .aspectRatio(state.canvasW.toFloat() / state.canvasH)
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color.Black)
-                    .pointerInput(Unit) { detectTapGestures { engine.toggle() } },
+                    .pointerInput(Unit) { detectTapGestures { engine.toggle() } }
+                    // Drag / pinch / twist with one or two fingers: moves, scales and
+                    // rotates the selected layer. Keyframed props get a key at the playhead.
+                    .pointerInput(Unit) {
+                        detectTransformGestures { _, pan, zoom, rotation ->
+                            val sel = state.selected ?: return@detectTransformGestures
+                            val t = engine.playhead
+                            val lt = sel.local(t)
+                            val w = size.width.toFloat(); val h = size.height.toFloat()
+                            engine.pause()
+                            state.setProp(sel.id, Prop.X, (sel.value(Prop.X, lt) + pan.x / w).coerceIn(-0.5f, 1.5f), t)
+                            state.setProp(sel.id, Prop.Y, (sel.value(Prop.Y, lt) + pan.y / h).coerceIn(-0.5f, 1.5f), t)
+                            if (zoom != 1f) state.setProp(sel.id, Prop.SCALE, (sel.value(Prop.SCALE, lt) * zoom).coerceIn(0.05f, 8f), t)
+                            if (rotation != 0f) state.setProp(sel.id, Prop.ROTATION, sel.value(Prop.ROTATION, lt) + rotation, t)
+                        }
+                    },
             ) {
                 val w = constraints.maxWidth.toFloat()
                 val h = constraints.maxHeight.toFloat()
+                val t = engine.playhead
 
+                // The clip on screen, with its animated transform.
+                val video = engine.currentLayerId?.let { state.find(it) }
+                val vt = video?.local(t) ?: 0L
                 AndroidView(
                     factory = { ctx ->
                         (LayoutInflater.from(ctx).inflate(R.layout.player_view, null) as PlayerView)
                             .apply { player = engine.player }
                     },
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            if (video != null) {
+                                translationX = (video.value(Prop.X, vt) - 0.5f) * w
+                                translationY = (video.value(Prop.Y, vt) - 0.5f) * h
+                                val s = video.value(Prop.SCALE, vt)
+                                scaleX = s; scaleY = s
+                                rotationZ = video.value(Prop.ROTATION, vt)
+                                alpha = video.value(Prop.OPACITY, vt).coerceIn(0f, 1f)
+                            }
+                        },
                 )
                 if (!engine.videoVisible) Box(Modifier.fillMaxSize().background(Color.Black))
 
@@ -80,16 +114,11 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
                 }
 
                 // Text layers active at the playhead, bottom row first so the top row draws last.
-                val t = engine.playhead
                 state.layers.asReversed().forEach { layer ->
                     if (layer.kind == LayerKind.TEXT && layer.activeAt(t)) key(layer.id) {
-                        PreviewText(layer, w, h, state.selectedId == layer.id,
-                            onSelect = { state.selectedId = layer.id },
-                            onMove = { dx, dy ->
-                                state.update(layer.id) {
-                                    it.copy(x = (it.x + dx / w).coerceIn(0f, 1f), y = (it.y + dy / h).coerceIn(0f, 1f))
-                                }
-                            })
+                        PreviewText(layer, layer.local(t), w, h, state.selectedId == layer.id) {
+                            state.selectedId = layer.id
+                        }
                     }
                 }
             }
@@ -116,15 +145,16 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
     }
 }
 
-/** Same sizing maths as the exporter, so the preview matches the final video. */
+/** Same maths as the exporter (size × scale, centred on x/y), so the preview matches the video. */
 @Composable
 private fun PreviewText(
-    layer: Layer, w: Float, h: Float, selected: Boolean,
-    onSelect: () -> Unit, onMove: (Float, Float) -> Unit,
+    layer: Layer, lt: Long, w: Float, h: Float, selected: Boolean, onSelect: () -> Unit,
 ) {
     val density = LocalDensity.current
     var size by remember { mutableStateOf(IntSize.Zero) }
-    val fontPx = layer.size * w
+    val fontPx = layer.value(Prop.TEXT_SIZE, lt) * w
+    val x = layer.value(Prop.X, lt)
+    val y = layer.value(Prop.Y, lt)
     Text(
         text = layer.text,
         softWrap = false,
@@ -137,17 +167,15 @@ private fun PreviewText(
         modifier = Modifier
             .onSizeChanged { size = it }
             .offset {
-                IntOffset(
-                    (layer.x * w - size.width / 2f).roundToInt(),
-                    (layer.y * h - size.height / 2f).roundToInt(),
-                )
+                IntOffset((x * w - size.width / 2f).roundToInt(), (y * h - size.height / 2f).roundToInt())
+            }
+            .graphicsLayer {
+                val s = layer.value(Prop.SCALE, lt)
+                scaleX = s; scaleY = s
+                rotationZ = layer.value(Prop.ROTATION, lt)
+                alpha = layer.value(Prop.OPACITY, lt).coerceIn(0f, 1f)
             }
             .then(if (selected) Modifier.border(1.dp, Palette.Accent.copy(alpha = 0.7f), RoundedCornerShape(3.dp)) else Modifier)
-            .pointerInput(layer.id) {
-                detectDragGestures(onDragStart = { onSelect() }) { change, drag ->
-                    change.consume(); onMove(drag.x, drag.y)
-                }
-            }
             .pointerInput(layer.id) { detectTapGestures { onSelect() } },
     )
 }

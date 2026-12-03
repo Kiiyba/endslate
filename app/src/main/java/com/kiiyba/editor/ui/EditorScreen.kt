@@ -1,6 +1,18 @@
 package com.kiiyba.editor.ui
 
 import android.content.Intent
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import com.kiiyba.editor.Ease
+import com.kiiyba.editor.Prop
+import com.kiiyba.editor.local
+import com.kiiyba.editor.nextKey
+import com.kiiyba.editor.prevKey
+import com.kiiyba.editor.track
+import kotlin.math.roundToInt
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -257,7 +269,7 @@ fun EditorScreen(
                         .padding(16.dp)
                 ) {
                     when (panel ?: lastPanel) {
-                        Panel.LAYER -> LayerPanel(state, onClose = { panel = null })
+                        Panel.LAYER -> LayerPanel(state, engine, onClose = { panel = null })
                         Panel.EXPORT -> ExportPanel(
                             state, engine.totalMs, exportProgress,
                             onClose = { panel = null },
@@ -344,16 +356,28 @@ private fun PanelHeader(title: String, onClose: () -> Unit) {
     }
 }
 
+@UnstableApi
 @Composable
-private fun LayerPanel(state: EditorState, onClose: () -> Unit) {
+private fun LayerPanel(state: EditorState, engine: PreviewEngine, onClose: () -> Unit) {
     val layer = state.selected
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         PanelHeader(layer?.name ?: "Layer", onClose)
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(12.dp))
         if (layer == null) {
             Text("Tap a layer in the timeline to edit it.", color = Palette.TextLo, fontSize = 13.sp)
             return@Column
         }
+        val t = engine.playhead
+        val seekKey: (Long) -> Unit = { lt -> engine.pause(); engine.seek(layer.startMs + lt) }
+
+        @Composable
+        fun row(p: Prop, range: ClosedFloatingPointRange<Float>, show: (Float) -> String) = PropRow(
+            layer, p, t, range, show,
+            onSet = { v -> state.setProp(layer.id, p, v, engine.playhead) },
+            onToggleKey = { state.toggleKey(layer.id, p, engine.playhead) },
+            onSeek = seekKey,
+            onEase = { e -> state.setEase(layer.id, p, engine.playhead, e) },
+        )
 
         if (layer.kind == LayerKind.TEXT) {
             OutlinedTextField(
@@ -368,21 +392,22 @@ private fun LayerPanel(state: EditorState, onClose: () -> Unit) {
                 ),
                 modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(Modifier.height(12.dp))
-            Label("Size")
-            Slider(
-                value = layer.size,
-                onValueChange = { v -> state.update(layer.id) { it.copy(size = v) } },
-                valueRange = 0.03f..0.25f,
-                colors = SliderDefaults.colors(
-                    thumbColor = Palette.TextHi, activeTrackColor = Palette.Accent, inactiveTrackColor = Palette.Line,
-                ),
-            )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(10.dp))
+            row(Prop.TEXT_SIZE, 0.02f..0.3f) { "${(it * 100).roundToInt()}" }
         }
 
+        Spacer(Modifier.height(6.dp))
+        Label("Transform")
+        Spacer(Modifier.height(4.dp))
+        row(Prop.X, -0.5f..1.5f) { "${(it * 100).roundToInt()}%" }
+        row(Prop.Y, -0.5f..1.5f) { "${(it * 100).roundToInt()}%" }
+        row(Prop.SCALE, 0.05f..4f) { "${(it * 100).roundToInt()}%" }
+        row(Prop.ROTATION, -180f..180f) { "${it.roundToInt()}°" }
+        row(Prop.OPACITY, 0f..1f) { "${(it * 100).roundToInt()}%" }
+
+        Spacer(Modifier.height(12.dp))
         TimingRow(layer)
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(16.dp))
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PanelAction(if (layer.visible) Glyph.EYE else Glyph.EYE_OFF, if (layer.visible) "Hide" else "Show") {
@@ -390,6 +415,103 @@ private fun LayerPanel(state: EditorState, onClose: () -> Unit) {
             }
             PanelAction(Glyph.DUPLICATE, "Duplicate") { state.duplicate(layer.id) }
             PanelAction(Glyph.TRASH, "Delete") { state.delete(layer.id) }
+        }
+    }
+}
+
+/**
+ * One animatable property:   Label   value   ‹ ◆ ›
+ *                            [slider]
+ * ◆ hollow = not animated · outlined = animated · filled = keyframe at the playhead.
+ */
+@Composable
+private fun PropRow(
+    layer: Layer,
+    prop: Prop,
+    playhead: Long,
+    range: ClosedFloatingPointRange<Float>,
+    show: (Float) -> String,
+    onSet: (Float) -> Unit,
+    onToggleKey: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onEase: (Ease) -> Unit,
+) {
+    val lt = layer.local(playhead)
+    val tr = layer.track(prop)
+    val v = tr.at(lt)
+    val keyIndex = tr.keyAt(lt)
+    val prev = tr.prevKey(lt)
+    val next = tr.nextKey(lt)
+    Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(prop.label, color = Palette.TextHi, fontSize = 13.sp, modifier = Modifier.weight(1f))
+            Text(show(v), color = Palette.TextLo, fontSize = 12.sp)
+            Spacer(Modifier.width(6.dp))
+            if (tr.animated) KeyNav(left = true, enabled = prev != null) { prev?.let(onSeek) }
+            Box(
+                Modifier.size(30.dp).clip(CircleShape).clickable(onClick = onToggleKey),
+                contentAlignment = Alignment.Center,
+            ) { KeyDiamond(animated = tr.animated, onKey = keyIndex >= 0) }
+            if (tr.animated) KeyNav(left = false, enabled = next != null) { next?.let(onSeek) }
+        }
+        Slider(
+            value = v.coerceIn(range.start, range.endInclusive),
+            onValueChange = onSet,
+            valueRange = range,
+            colors = SliderDefaults.colors(
+                thumbColor = Palette.TextHi,
+                activeTrackColor = if (tr.animated) Palette.Accent else Palette.TextLo,
+                inactiveTrackColor = Palette.Line,
+            ),
+            modifier = Modifier.height(28.dp),
+        )
+        if (keyIndex >= 0 && keyIndex < tr.keys.lastIndex) {
+            // easing of the move from this keyframe to the next
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 4.dp)) {
+                Ease.entries.forEach { e ->
+                    val on = tr.keys[keyIndex].ease == e
+                    Text(
+                        e.name.lowercase().replaceFirstChar { it.uppercase() },
+                        color = if (on) Palette.Bg else Palette.TextLo, fontSize = 11.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (on) Palette.Accent else Palette.SurfaceHi)
+                            .clickable { onEase(e) }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeyDiamond(animated: Boolean, onKey: Boolean) {
+    Canvas(Modifier.size(14.dp)) {
+        val c = size.width / 2
+        val path = Path().apply {
+            moveTo(c, 0f); lineTo(size.width, c); lineTo(c, size.height); lineTo(0f, c); close()
+        }
+        when {
+            onKey -> drawPath(path, Palette.Accent)
+            animated -> drawPath(path, Palette.Accent, style = Stroke(1.6.dp.toPx()))
+            else -> drawPath(path, Palette.TextLo, style = Stroke(1.4.dp.toPx()))
+        }
+    }
+}
+
+@Composable
+private fun KeyNav(left: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.size(24.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.size(10.dp)) {
+            val x0 = if (left) size.width * 0.7f else size.width * 0.3f
+            val x1 = if (left) size.width * 0.3f else size.width * 0.7f
+            val col = if (enabled) Palette.TextHi else Palette.Line
+            drawLine(col, Offset(x0, 0f), Offset(x1, size.height / 2), 1.6.dp.toPx(), StrokeCap.Round)
+            drawLine(col, Offset(x1, size.height / 2), Offset(x0, size.height), 1.6.dp.toPx(), StrokeCap.Round)
         }
     }
 }

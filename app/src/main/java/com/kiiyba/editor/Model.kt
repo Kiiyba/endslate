@@ -18,7 +18,7 @@ enum class LayerKind { VIDEO, TEXT }
  * Video layers also remember which part of the source file they show ([sourceInMs]),
  * which is how trimming works without ever touching the original file.
  *
- * Space: text position/size are fractions of the frame (0..1), so the same numbers
+ * Space: positions and sizes are fractions of the frame (0..1), so the same numbers
  * work in the small preview and the full-resolution export.
  */
 data class Layer(
@@ -34,9 +34,8 @@ data class Layer(
     val sourceDurationMs: Long = 0,
     // text
     val text: String = "",
-    val x: Float = 0.5f,
-    val y: Float = 0.5f,
-    val size: Float = 0.08f,
+    // everything animatable: position, scale, rotation, opacity, text size… (see Animation.kt)
+    val tracks: Map<Prop, Track> = emptyMap(),
 ) {
     val endMs: Long get() = startMs + durationMs
     fun activeAt(t: Long) = visible && t >= startMs && t < endMs
@@ -176,10 +175,11 @@ class EditorState(initial: Project = Project()) {
         if (t <= l.startMs + 50 || t >= l.endMs - 50) return false
         val cut = t - l.startMs
         layers[i] = l.copy(durationMs = cut)
+        // Both halves keep the full set of keyframes, shifted so the motion is unchanged.
         val right = l.copy(
             id = nextId++, name = l.name + "·", startMs = t, durationMs = l.durationMs - cut,
             sourceInMs = l.sourceInMs + cut,
-        )
+        ).shiftKeys(-cut)
         layers.add(i, right)
         selectedId = right.id
         commit()
@@ -198,6 +198,20 @@ class EditorState(initial: Project = Project()) {
     fun delete(id: Long) {
         layers.removeAll { it.id == id }
         if (selectedId == id) selectedId = null
+        commit()
+    }
+
+    /** Set an animatable property at a timeline time (auto-keys if the property is animated). */
+    fun setProp(id: Long, p: Prop, v: Float, timelineMs: Long) =
+        update(id) { it.withValue(p, v, it.local(timelineMs)) }
+
+    fun toggleKey(id: Long, p: Prop, timelineMs: Long) {
+        update(id) { it.toggleKey(p, it.local(timelineMs)) }
+        commit()
+    }
+
+    fun setEase(id: Long, p: Prop, timelineMs: Long, ease: Ease) {
+        update(id) { it.setEase(p, it.local(timelineMs), ease) }
         commit()
     }
 

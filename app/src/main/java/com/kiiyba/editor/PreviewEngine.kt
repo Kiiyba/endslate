@@ -26,6 +26,8 @@ class PreviewEngine(context: Context) {
     var playhead by mutableLongStateOf(0L); private set
     var playing by mutableStateOf(false); private set
     var videoVisible by mutableStateOf(false); private set
+    /** The video layer currently on screen (so the preview can apply its transform). */
+    var currentLayerId by mutableStateOf<Long?>(null); private set
 
     private var segs: List<Segment> = emptyList()
     private var playlistIndex = IntArray(0) // segment -> playlist item, or -1 for gaps
@@ -85,6 +87,7 @@ class PreviewEngine(context: Context) {
     private fun sync(t: Long) {
         current = segAt(t)
         val i = current
+        currentLayerId = if (i >= 0) segs[i].layer?.id else null
         if (i < 0 || playlistIndex[i] < 0) {
             videoVisible = false
             player.pause()

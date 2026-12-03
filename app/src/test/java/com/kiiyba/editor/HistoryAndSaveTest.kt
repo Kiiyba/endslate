@@ -75,7 +75,7 @@ class HistoryAndSaveTest {
         val s = EditorState()
         s.addClip(clip("a", 4000)); s.addClip(clip("b", 2500)); s.addText(700)
         val tid = s.layers[0].id
-        s.update(tid) { it.copy(text = "Endslate ✨", x = 0.3f, y = 0.8f, size = 0.12f, visible = false) }
+        s.update(tid) { it.copy(text = "Endslate ✨", visible = false).withValue(Prop.X, 0.3f, 0).toggleKey(Prop.SCALE, 0).withValue(Prop.SCALE, 2f, 1500) }
         s.split(s.layers[1].id, 5000)
         s.commit()
 

@@ -12,7 +12,12 @@ import android.provider.MediaStore
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
+import android.graphics.Matrix
+import androidx.media3.common.util.Size
 import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.MatrixTransformation
+import androidx.media3.effect.OverlaySettings
+import androidx.media3.effect.RgbMatrix
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.TextureOverlay
@@ -84,7 +89,9 @@ object Exporter {
             listOf(),
             listOf(
                 Presentation.createForWidthAndHeight(canvasW, canvasH, Presentation.LAYOUT_SCALE_TO_FIT),
-                OverlayEffect(ImmutableList.of<TextureOverlay>(TimedTextOverlay(canvasW, canvasH, texts))),
+                VideoTransform(segments, canvasW, canvasH),   // animated position/scale/rotation
+                VideoOpacity(segments),                       // animated fade (over black)
+                OverlayEffect(ImmutableList.copyOf<TextureOverlay>(texts.map { TextLayerOverlay(it, canvasW, canvasH) })),
             ),
         )
 
@@ -137,51 +144,99 @@ object Exporter {
         uri
     }
 
+    /** Which video layer is on screen at timeline time [t], and its own clock. */
+    private fun videoAt(segments: List<Segment>, t: Long): Pair<Layer, Long>? {
+        val s = segments.firstOrNull { t >= it.startMs && t < it.endMs } ?: segments.lastOrNull()
+        val l = s?.layer ?: return null
+        return l to l.local(t)
+    }
+
     /**
-     * An overlay that redraws itself only when the set of visible text layers changes.
-     * The GPU re-uploads the image only when we hand it a different bitmap.
+     * Moves/scales/rotates the clip every frame. The GPU works in a -1..1 square, so we
+     * convert to pixels, transform, and convert back; otherwise rotation would squash
+     * a 9:16 frame.
      */
-    private class TimedTextOverlay(
+    private class VideoTransform(
+        private val segments: List<Segment>,
         private val w: Int,
         private val h: Int,
-        private val texts: List<Layer>,
-    ) : BitmapOverlay() {
-        private var key: String? = null
-        private var bmp: Bitmap? = null
-
-        override fun getBitmap(presentationTimeUs: Long): Bitmap {
-            val t = presentationTimeUs / 1000
-            val active = texts.filter { it.activeAt(t) }
-            val k = active.joinToString(",") { it.id.toString() }
-            if (k != key || bmp == null) {
-                key = k
-                bmp = renderTextLayers(w, h, active)
-            }
-            return bmp!!
+    ) : MatrixTransformation {
+        override fun configure(inputWidth: Int, inputHeight: Int) = Size(inputWidth, inputHeight) // keep frame size
+        override fun getMatrix(presentationTimeUs: Long): Matrix {
+            val m = Matrix()
+            val (l, lt) = videoAt(segments, presentationTimeUs / 1000) ?: return m
+            val s = l.value(Prop.SCALE, lt)
+            val rot = l.value(Prop.ROTATION, lt)
+            val dx = (l.value(Prop.X, lt) - 0.5f) * 2f
+            val dy = -(l.value(Prop.Y, lt) - 0.5f) * 2f // GPU y points up
+            m.setScale(w / 2f, h / 2f)
+            m.postScale(s, s)
+            m.postRotate(-rot) // clockwise on screen = negative with y up
+            m.postScale(2f / w, 2f / h)
+            m.postTranslate(dx, dy)
+            return m
         }
     }
 
-    /** [active] is in row order (top first), so draw it in reverse: bottom row first. */
-    fun renderTextLayers(width: Int, height: Int, active: List<Layer>): Bitmap {
-        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        for (layer in active.asReversed()) {
-            if (layer.text.isBlank()) continue
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = android.graphics.Color.WHITE
-                textSize = layer.size * width
-                typeface = Typeface.DEFAULT_BOLD
-                textAlign = Paint.Align.CENTER
-                setShadowLayer(textSize * 0.08f, 0f, textSize * 0.04f, 0x99000000.toInt())
-            }
-            val fm = paint.fontMetrics
-            canvas.drawText(
-                layer.text,
-                layer.x * width,
-                layer.y * height - (fm.ascent + fm.descent) / 2f,
-                paint,
-            )
+    /** Fades the clip toward black (there's nothing underneath a clip yet). */
+    private class VideoOpacity(private val segments: List<Segment>) : RgbMatrix {
+        override fun getMatrix(presentationTimeUs: Long, useHdr: Boolean): FloatArray {
+            val a = videoAt(segments, presentationTimeUs / 1000)?.let { (l, lt) -> l.value(Prop.OPACITY, lt).coerceIn(0f, 1f) } ?: 1f
+            return floatArrayOf(a, 0f, 0f, 0f, 0f, a, 0f, 0f, 0f, 0f, a, 0f, 0f, 0f, 0f, 1f)
         }
+    }
+
+    /**
+     * One overlay per text layer. The text is drawn once, at the largest size it ever
+     * reaches (so it never gets blurry), then positioned/scaled/rotated/faded per frame.
+     */
+    private class TextLayerOverlay(private val layer: Layer, private val w: Int, private val h: Int) : BitmapOverlay() {
+        private val maxPx: Float
+        private val bitmap: Bitmap
+
+        init {
+            var m = 0f
+            var t = 0L
+            while (t <= layer.durationMs) {
+                m = maxOf(m, effectivePx(t)); t += 33
+            }
+            maxPx = m.coerceAtLeast(1f)
+            bitmap = renderText(layer.text, maxPx)
+        }
+
+        private fun effectivePx(lt: Long) = layer.value(Prop.TEXT_SIZE, lt) * w * layer.value(Prop.SCALE, lt)
+
+        override fun getBitmap(presentationTimeUs: Long): Bitmap = bitmap
+
+        override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
+            val t = presentationTimeUs / 1000
+            if (!layer.activeAt(t) || layer.text.isBlank()) return OverlaySettings.Builder().setAlphaScale(0f).build()
+            val lt = layer.local(t)
+            val k = effectivePx(lt) / maxPx
+            return OverlaySettings.Builder()
+                .setBackgroundFrameAnchor(layer.value(Prop.X, lt) * 2f - 1f, 1f - layer.value(Prop.Y, lt) * 2f)
+                .setScale(k, k)
+                .setRotationDegrees(-layer.value(Prop.ROTATION, lt))
+                .setAlphaScale(layer.value(Prop.OPACITY, lt).coerceIn(0f, 1f))
+                .build()
+        }
+    }
+
+    /** White bold text with a soft shadow, centred in a bitmap with room for the shadow. */
+    fun renderText(text: String, px: Float): Bitmap {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textSize = px
+            typeface = Typeface.DEFAULT_BOLD
+            textAlign = Paint.Align.CENTER
+            setShadowLayer(px * 0.08f, 0f, px * 0.04f, 0x99000000.toInt())
+        }
+        val fm = paint.fontMetrics
+        val pad = (px * 0.25f).toInt() + 2
+        val bw = (paint.measureText(text.ifEmpty { " " }) + pad * 2).toInt().coerceAtLeast(2)
+        val bh = ((fm.descent - fm.ascent) + pad * 2).toInt().coerceAtLeast(2)
+        val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+        Canvas(bmp).drawText(text, bw / 2f, bh / 2f - (fm.ascent + fm.descent) / 2f, paint)
         return bmp
     }
 
