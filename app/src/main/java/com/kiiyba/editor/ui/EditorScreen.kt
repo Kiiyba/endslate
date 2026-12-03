@@ -149,6 +149,32 @@ fun EditorScreen(
     var panel by remember { mutableStateOf<Panel?>(null) }
     var lastPanel by remember { mutableStateOf(Panel.LAYER) }
     var exportProgress by remember { mutableIntStateOf(-1) }
+    var exportStage by remember { mutableStateOf("") }
+    var exportError by remember { mutableStateOf<String?>(null) }
+    exportError?.let { report ->
+        val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { exportError = null },
+            containerColor = Palette.Surface,
+            title = { Text("Export failed", color = Palette.TextHi, fontSize = 16.sp) },
+            text = {
+                Text(
+                    report, color = Palette.TextLo, fontSize = 11.sp,
+                    modifier = Modifier.height(220.dp).verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(report))
+                    Toast.makeText(context, "Copied: paste it to Claude", Toast.LENGTH_SHORT).show()
+                    exportError = null
+                }) { Text("Copy report", color = Palette.Accent) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { exportError = null }) { Text("Close", color = Palette.TextLo) }
+            },
+        )
+    }
 
     // Rebuild the playback list shortly after edits settle (not on every drag frame).
     val segments by remember { derivedStateOf { buildSegments(state.layers.toList()) } }
@@ -282,7 +308,7 @@ fun EditorScreen(
                     when (panel ?: lastPanel) {
                         Panel.LAYER -> LayerPanel(state, engine, onClose = { panel = null })
                         Panel.EXPORT -> ExportPanel(
-                            state, engine.totalMs, exportProgress,
+                            state, engine.totalMs, exportProgress, exportStage,
                             onClose = { panel = null },
                             onExport = {
                                 engine.pause()
@@ -291,11 +317,17 @@ fun EditorScreen(
                                     try {
                                         Exporter.export(
                                             context, state.layers.toList(), state.canvasW, state.canvasH, state.fps,
-                                        ) { exportProgress = it }
+                                            onProgress = { exportProgress = it },
+                                            onStage = { exportStage = it },
+                                        )
                                         Toast.makeText(context, "Saved to Movies/Endslate", Toast.LENGTH_LONG).show()
+                                    } catch (e: Exporter.ExportFailure) {
+                                        exportError = e.report
                                     } catch (e: Exception) {
-                                        Toast.makeText(context, "Export failed: ${e.message}", Toast.LENGTH_LONG).show()
+                                        exportError = "Export failed: ${e.javaClass.simpleName}: ${e.message}\n\n" +
+                                            e.stackTraceToString().lineSequence().take(25).joinToString("\n")
                                     } finally {
+                                        exportStage = ""
                                         exportProgress = -1
                                     }
                                 }
@@ -572,6 +604,7 @@ private fun ExportPanel(
     state: EditorState,
     totalMs: Long,
     progress: Int,
+    stage: String,
     onClose: () -> Unit,
     onExport: () -> Unit,
 ) {
@@ -606,7 +639,7 @@ private fun ExportPanel(
         Spacer(Modifier.weight(1f))
 
         if (progress >= 0) {
-            Text("Exporting… $progress%", color = Palette.TextHi, fontSize = 13.sp)
+            Text("${stage.ifEmpty { "Exporting" }}… $progress%", color = Palette.TextHi, fontSize = 13.sp)
             Spacer(Modifier.height(8.dp))
             LinearProgressIndicator(
                 progress = { progress / 100f },
