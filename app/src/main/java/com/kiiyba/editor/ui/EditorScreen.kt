@@ -191,6 +191,9 @@ fun EditorScreen(
                             Toast.makeText(context, "Move the playhead over the selected layer", Toast.LENGTH_SHORT).show()
                         }
                     }
+                    RailButton(Glyph.TRASH, enabled = state.selected != null) {
+                        state.selectedId?.let { state.delete(it) } // undoable like everything else
+                    }
                     RailButton(Glyph.LAYER, active = panel == Panel.LAYER) { openPanel(Panel.LAYER) }
                     Spacer(Modifier.weight(1f))
                     RailButton(Glyph.UNDO, enabled = state.canUndo || state.hasPendingChanges) { engine.pause(); state.undo() }
