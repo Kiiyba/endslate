@@ -79,8 +79,9 @@ class HistoryAndSaveTest {
         s.split(s.layers[1].id, 5000)
         s.commit()
 
-        ProjectStore.save(ctx, s.snapshot())
-        val loaded = ProjectStore.load(ctx)!!
+        val pid = ProjectStore.create(ctx, "Round trip", s.snapshot())
+        val (name, loaded) = ProjectStore.load(ctx, pid)!!
+        assertEquals("Round trip", name)
         assertEquals(s.snapshot(), loaded)
 
         // and a state rebuilt from it keeps working (ids don't collide)
@@ -97,5 +98,45 @@ class HistoryAndSaveTest {
         s.commit() // nothing changed: no extra save
         s.undo()
         assertEquals(2, saves)
+    }
+
+    @Test
+    fun projectListRenameDuplicateDeleteRestore() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val s = EditorState()
+        s.addClip(clip("a", 4000))
+        val a = ProjectStore.create(ctx, null, s.snapshot())
+        Thread.sleep(5)
+        val b = ProjectStore.create(ctx, null)
+        assertEquals(listOf("Project 2", "Project 1"), ProjectStore.list(ctx).map { it.name }) // newest first
+
+        ProjectStore.rename(ctx, a, "  Skate edit ")
+        assertEquals("Skate edit", ProjectStore.load(ctx, a)!!.first)
+
+        val c = ProjectStore.duplicate(ctx, a)!!
+        assertEquals("Skate edit copy", ProjectStore.load(ctx, c)!!.first)
+        assertEquals(ProjectStore.load(ctx, a)!!.second, ProjectStore.load(ctx, c)!!.second)
+
+        val meta = ProjectStore.list(ctx).first { it.id == a }
+        assertEquals(4000, meta.durationMs)
+        assertEquals(Uri.parse("content://media/picker/0/a"), meta.thumbUri)
+
+        val raw = ProjectStore.delete(ctx, b)!!
+        assertEquals(2, ProjectStore.list(ctx).size)
+        ProjectStore.restore(ctx, b, raw)
+        assertEquals(3, ProjectStore.list(ctx).size)
+    }
+
+    @Test
+    fun oldSingleSaveMovesIntoTheList() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val s = EditorState()
+        s.addClip(clip("old", 3000))
+        java.io.File(ctx.filesDir, "project.json").writeText(ProjectStore.toJson(s.snapshot()).toString())
+        val list = ProjectStore.list(ctx)
+        assertEquals(1, list.size)
+        assertEquals("Project 1", list[0].name)
+        assertEquals(s.snapshot(), ProjectStore.load(ctx, list[0].id)!!.second)
+        assertFalse(java.io.File(ctx.filesDir, "project.json").exists())
     }
 }

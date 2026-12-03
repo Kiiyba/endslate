@@ -30,7 +30,7 @@ object Palette {
     val Text = Color(0xFFD7A143)
 }
 
-enum class Glyph { PLAY, PAUSE, ADD_VIDEO, ADD_TEXT, SPLIT, LAYER, EXPORT, TRASH, DUPLICATE, EYE, EYE_OFF, CLOSE, UNDO, REDO, NEW }
+enum class Glyph { PLAY, PAUSE, ADD_VIDEO, ADD_TEXT, SPLIT, LAYER, EXPORT, TRASH, DUPLICATE, EYE, EYE_OFF, CLOSE, UNDO, REDO, NEW, GRID, MORE }
 
 /**
  * Hand-drawn line icons on a 24×24 grid. Drawing our own keeps the look consistent
@@ -103,6 +103,13 @@ fun GlyphIcon(g: Glyph, tint: Color = Palette.TextHi, size: Dp = 22.dp, modifier
                     cubicTo(mx(18f) * u, 11.5f * u, mx(20f) * u, 13.5f * u, mx(20f) * u, 18.5f * u)
                 }
                 drawPath(curve, tint, style = stroke)
+            }
+            Glyph.GRID -> {
+                rrect(4f, 4f, 7f, 7f, 1.8f); rrect(13f, 4f, 7f, 7f, 1.8f)
+                rrect(4f, 13f, 7f, 7f, 1.8f); rrect(13f, 13f, 7f, 7f, 1.8f)
+            }
+            Glyph.MORE -> {
+                drawCircle(tint, 1.7f * u, p(6f, 12f)); drawCircle(tint, 1.7f * u, p(12f, 12f)); drawCircle(tint, 1.7f * u, p(18f, 12f))
             }
             Glyph.NEW -> {
                 rrect(5f, 3f, 14f, 18f, 2.5f)

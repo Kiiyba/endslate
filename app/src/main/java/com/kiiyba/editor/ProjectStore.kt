@@ -6,33 +6,140 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
+/** What the projects page needs to show a card, without opening the whole edit. */
+data class ProjectMeta(
+    val id: String,
+    val name: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val durationMs: Long,
+    val layerCount: Int,
+    val thumbUri: Uri?,     // clip to take the thumbnail frame from
+    val thumbAtMs: Long,    // and where in that clip
+)
+
 /**
- * Saves the current edit as a small JSON file in the app's private storage.
+ * Each project is one small JSON file in the app's private storage: projects/<id>.json.
  *
  * Only the *edit* is saved: which clips, where they sit, trims, text. The video files
- * themselves stay where they are in your gallery; we just keep a reference to them.
- * That's why saving is instant, and why deleting a clip from your gallery would leave a gap.
+ * stay in your gallery; we just keep a reference to them. That's why saving is instant,
+ * and why deleting a clip from your gallery would leave a gap.
  */
 object ProjectStore {
     private const val VERSION = 1
 
-    private fun file(context: Context) = File(context.filesDir, "project.json")
+    private fun dir(context: Context) = File(context.filesDir, "projects").apply { mkdirs() }
+    private fun file(context: Context, id: String) = File(dir(context), "$id.json")
 
-    fun save(context: Context, p: Project) {
-        val f = file(context)
-        val tmp = File(f.parentFile, "project.json.tmp")
-        tmp.writeText(toJson(p).toString())
+    // ---------- the project list ----------
+
+    fun list(context: Context): List<ProjectMeta> {
+        migrateLegacy(context)
+        return dir(context).listFiles { f -> f.name.endsWith(".json") }.orEmpty()
+            .mapNotNull { f -> runCatching { metaOf(f.nameWithoutExtension, JSONObject(f.readText())) }.getOrNull() }
+            .sortedByDescending { it.updatedAt }
+    }
+
+    fun create(context: Context, name: String? = null, project: Project = Project()): String {
+        val id = newId()
+        val now = System.currentTimeMillis()
+        write(context, id, name ?: nextName(context), now, now, project)
+        return id
+    }
+
+    /** Returns the project's name and contents, or null if it can't be read. */
+    fun load(context: Context, id: String): Pair<String, Project>? = runCatching {
+        val o = JSONObject(file(context, id).readText())
+        o.getString("name") to fromJson(o.getJSONObject("project"))
+    }.getOrNull()
+
+    fun save(context: Context, id: String, project: Project) {
+        val old = runCatching { JSONObject(file(context, id).readText()) }.getOrNull()
+        val now = System.currentTimeMillis()
+        write(context, id, old?.optString("name") ?: nextName(context), old?.optLong("createdAt", now) ?: now, now, project)
+    }
+
+    fun rename(context: Context, id: String, name: String) {
+        val f = file(context, id)
+        val o = JSONObject(f.readText())
+        o.put("name", name.trim().ifEmpty { "Untitled" })
+        writeAtomic(f, o)
+    }
+
+    fun duplicate(context: Context, id: String): String? {
+        val (name, project) = load(context, id) ?: return null
+        return create(context, "$name copy", project)
+    }
+
+    /** Deletes the project and returns its raw contents, so the delete can be undone. */
+    fun delete(context: Context, id: String): String? {
+        val f = file(context, id)
+        val raw = runCatching { f.readText() }.getOrNull()
+        f.delete()
+        return raw
+    }
+
+    fun restore(context: Context, id: String, raw: String) {
+        file(context, id).writeText(raw)
+    }
+
+    // ---------- internals ----------
+
+    private fun write(context: Context, id: String, name: String, created: Long, updated: Long, p: Project) {
+        val o = JSONObject().apply {
+            put("version", VERSION)
+            put("name", name)
+            put("createdAt", created)
+            put("updatedAt", updated)
+            put("project", toJson(p))
+        }
+        writeAtomic(file(context, id), o)
+    }
+
+    private fun writeAtomic(f: File, o: JSONObject) {
+        val tmp = File(f.parentFile, f.name + ".tmp")
+        tmp.writeText(o.toString())
         tmp.renameTo(f) // swap in one step, so a crash mid-write can't corrupt the save
     }
 
-    fun load(context: Context): Project? {
-        val f = file(context)
-        if (!f.exists()) return null
-        return runCatching { fromJson(JSONObject(f.readText())) }.getOrNull()
+    private fun newId() = System.currentTimeMillis().toString(36) + (1000..9999).random().toString(36)
+
+    private fun nextName(context: Context): String {
+        val taken = dir(context).listFiles().orEmpty()
+            .mapNotNull { runCatching { JSONObject(it.readText()).optString("name") }.getOrNull() }.toSet()
+        var n = 1
+        while ("Project $n" in taken) n++
+        return "Project $n"
+    }
+
+    private fun metaOf(id: String, o: JSONObject): ProjectMeta {
+        val p = fromJson(o.getJSONObject("project"))
+        // thumbnail: the clip that's on screen first
+        val first = p.layers.filter { it.kind == LayerKind.VIDEO && it.visible && it.uri != null }.minByOrNull { it.startMs }
+        return ProjectMeta(
+            id = id,
+            name = o.optString("name", "Untitled"),
+            createdAt = o.optLong("createdAt"),
+            updatedAt = o.optLong("updatedAt"),
+            durationMs = p.layers.filter { it.visible }.maxOfOrNull { it.endMs } ?: 0L,
+            layerCount = p.layers.size,
+            thumbUri = first?.uri,
+            thumbAtMs = (first?.sourceInMs ?: 0L) + 300,
+        )
+    }
+
+    /** Builds before 0.4 kept a single project.json. Move it into the list as Project 1. */
+    private fun migrateLegacy(context: Context) {
+        val legacy = File(context.filesDir, "project.json")
+        if (!legacy.exists()) return
+        runCatching {
+            val p = fromJson(JSONObject(legacy.readText()))
+            if (p.layers.isNotEmpty()) create(context, null, p)
+        }
+        legacy.delete()
     }
 
     fun toJson(p: Project): JSONObject = JSONObject().apply {
-        put("version", VERSION)
         put("canvasW", p.canvasW); put("canvasH", p.canvasH); put("hasCanvas", p.hasCanvas)
         put("nextId", p.nextId); put("clipCount", p.clipCount); put("textCount", p.textCount)
         put("layers", JSONArray().apply {

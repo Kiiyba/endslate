@@ -26,7 +26,11 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.util.UnstableApi
-import com.kiiyba.editor.ui.EditorScreen
+import com.kiiyba.editor.ui.ProjectEditor
+import com.kiiyba.editor.ui.ProjectsScreen
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.kiiyba.editor.ui.Palette
 
 @UnstableApi
@@ -50,7 +54,12 @@ class MainActivity : ComponentActivity() {
                     surface = Palette.Surface,
                 )
             ) {
-                EditorScreen()
+                // Projects page <-> editor, with a soft crossfade between them.
+                var openId by rememberSaveable { mutableStateOf<String?>(null) }
+                Crossfade(targetState = openId, animationSpec = tween(220), label = "screen") { id ->
+                    if (id == null) ProjectsScreen(onOpen = { openId = it })
+                    else ProjectEditor(id, onClose = { openId = null })
+                }
 
                 var crash by remember { mutableStateOf(lastCrash) }
                 crash?.let { report ->

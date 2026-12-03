@@ -21,7 +21,7 @@ Layers store their position and size as fractions of the frame (0–1), not as p
 
 - [x] **1:** Import a clip, trim it, add a draggable text layer, export to `Movies/Endslate`
 - [x] **2:** Landscape editor: AE-style layer rows, multi-clip, split, text layers, sliding panels
-- [x] **2.5:** Autosave, undo/redo, new project
+- [x] **2.5:** Autosave, undo/redo, projects page (multiple saved projects)
 - [ ] **3:** Keyframes for transform and opacity
 - [ ] **4:** Background removal and greenscreen keyer
 - [ ] **5:** Tracking, so layers stick to moving objects

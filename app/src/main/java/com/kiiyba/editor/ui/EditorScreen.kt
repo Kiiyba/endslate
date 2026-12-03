@@ -1,6 +1,9 @@
 package com.kiiyba.editor.ui
 
 import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -78,15 +81,34 @@ import kotlinx.coroutines.withContext
 
 private enum class Panel { LAYER, EXPORT }
 
-/** Opens the last project (if any) and saves every committed change back to disk. */
+/**
+ * Opens one saved project in the editor. Every committed change is written straight back,
+ * and leaving (projects button or system back) commits anything still pending first.
+ */
+@UnstableApi
 @Composable
-fun rememberSavedEditorState(): EditorState {
+fun ProjectEditor(projectId: String, onClose: () -> Unit) {
     val context = LocalContext.current
-    return remember {
-        EditorState(ProjectStore.load(context) ?: com.kiiyba.editor.Project()).apply {
-            onCommitted = { p -> runCatching { ProjectStore.save(context, p) } }
+    val loaded = remember(projectId) { ProjectStore.load(context, projectId) }
+    var name by remember { mutableStateOf(loaded?.first ?: "Untitled") }
+    val state = remember(projectId) {
+        EditorState(loaded?.second ?: com.kiiyba.editor.Project()).apply {
+            onCommitted = { p -> runCatching { ProjectStore.save(context, projectId, p) } }
         }
     }
+    val close = {
+        state.commit()
+        if (state.layers.isEmpty()) ProjectStore.delete(context, projectId) // don't keep empty projects
+        onClose()
+    }
+    BackHandler(onBack = close)
+    DisposableEffect(state) { onDispose { state.commit() } }
+    EditorScreen(
+        state = state,
+        projectName = name,
+        onRename = { new -> ProjectStore.rename(context, projectId, new); name = new.trim().ifEmpty { "Untitled" } },
+        onOpenProjects = close,
+    )
 }
 
 /**
@@ -97,9 +119,14 @@ fun rememberSavedEditorState(): EditorState {
 @UnstableApi
 @Composable
 fun EditorScreen(
-    state: EditorState = rememberSavedEditorState(),
+    state: EditorState = remember { EditorState() },
     engine: PreviewEngine = PreviewEngine.remember(),
+    projectName: String = "Untitled",
+    onRename: (String) -> Unit = {},
+    onOpenProjects: () -> Unit = {},
 ) {
+    var renaming by remember { mutableStateOf(false) }
+    if (renaming) RenameDialog(projectName, onDismiss = { renaming = false }) { onRename(it); renaming = false }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     DisposableEffect(Unit) { onDispose { engine.release() } }
@@ -176,6 +203,8 @@ fun EditorScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    RailButton(Glyph.GRID) { engine.pause(); onOpenProjects() }
+                    ToolbarDivider()
                     RailButton(Glyph.ADD_VIDEO) {
                         picker.launch(PickVisualMediaRequest(PickVisualMedia.VideoOnly))
                     }
@@ -195,16 +224,19 @@ fun EditorScreen(
                         state.selectedId?.let { state.delete(it) } // undoable like everything else
                     }
                     RailButton(Glyph.LAYER, active = panel == Panel.LAYER) { openPanel(Panel.LAYER) }
-                    Spacer(Modifier.weight(1f))
+                    Text(
+                        projectName,
+                        color = Palette.TextLo, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { renaming = true }
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                    )
                     RailButton(Glyph.UNDO, enabled = state.canUndo || state.hasPendingChanges) { engine.pause(); state.undo() }
                     RailButton(Glyph.REDO, enabled = state.canRedo) { engine.pause(); state.redo() }
                     ToolbarDivider()
-                    RailButton(Glyph.NEW, enabled = state.layers.isNotEmpty()) {
-                        engine.pause(); engine.seek(0)
-                        state.newProject()
-                        panel = null
-                        Toast.makeText(context, "New project · tap undo to get the last one back", Toast.LENGTH_SHORT).show()
-                    }
                     RailButton(Glyph.EXPORT, active = panel == Panel.EXPORT, accent = true) { openPanel(Panel.EXPORT) }
                 }
             }
