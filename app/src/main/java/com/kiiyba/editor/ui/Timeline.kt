@@ -1,0 +1,473 @@
+package com.kiiyba.editor.ui
+
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.rememberScrollableState
+import androidx.compose.foundation.gestures.scrollable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.media3.common.util.UnstableApi
+import com.kiiyba.editor.EditorState
+import com.kiiyba.editor.Layer
+import com.kiiyba.editor.LayerKind
+import com.kiiyba.editor.PreviewEngine
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+private val RowH = 46.dp
+private val LabelW = 116.dp
+private val RulerH = 30.dp
+private const val MIN_LEN_MS = 100L
+
+/**
+ * AE-style timeline: one row per layer, time running left to right.
+ *  - drag a bar sideways to move it in time (snaps to the playhead and other layers' edges)
+ *  - drag a selected bar's edges to trim
+ *  - drag a row's label up/down to reorder (higher = in front)
+ *  - pinch to zoom, swipe to scroll, drag the ruler to scrub
+ */
+@UnstableApi
+@Composable
+fun Timeline(state: EditorState, engine: PreviewEngine, modifier: Modifier = Modifier) {
+    val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+    val rowHpx = with(density) { RowH.toPx() }
+    val labelWpx = with(density) { LabelW.toPx() }
+    val rulerHpx = with(density) { RulerH.toPx() }
+    val snapPx = with(density) { 12.dp.toPx() }
+
+    var zoom by remember { mutableStateOf<Float?>(null) } // px per ms; null = fit to width
+    var scrollX by remember { mutableFloatStateOf(0f) }
+    var scrollY by remember { mutableFloatStateOf(0f) }
+    var draggingRow by remember { mutableStateOf<Long?>(null) }
+    var dragRowOffset by remember { mutableFloatStateOf(0f) }
+
+    BoxWithConstraints(modifier.background(Palette.Bg)) {
+        val trackW = constraints.maxWidth - labelWpx
+        val areaH = constraints.maxHeight - rulerHpx
+        val total = max(state.totalMs, 3000L)
+        val fit = trackW / (total * 1.12f)
+        val px = zoom ?: fit
+        val maxScrollX = max(0f, total * px - trackW * 0.6f)
+        val maxScrollY = max(0f, (state.layers.size + 1) * rowHpx - areaH)
+        if (scrollX > maxScrollX) scrollX = maxScrollX
+        if (scrollY > maxScrollY) scrollY = maxScrollY
+
+        val pxNow by rememberUpdatedState(px)
+        val maxX by rememberUpdatedState(maxScrollX)
+        val maxY by rememberUpdatedState(maxScrollY)
+
+        fun xToMs(x: Float) = ((x + scrollX) / pxNow).toLong()
+
+        // Follow the playhead while playing, a page at a time.
+        LaunchedEffect(Unit) {
+            snapshotFlow { engine.playhead }.collect { t ->
+                if (engine.playing) {
+                    val x = t * pxNow - scrollX
+                    if (x > trackW * 0.92f || x < 0) scrollX = (t * pxNow - trackW * 0.15f).coerceIn(0f, maxX)
+                }
+            }
+        }
+
+        val hScroll = rememberScrollableState { d ->
+            val old = scrollX; scrollX = (scrollX - d).coerceIn(0f, maxX); old - scrollX
+        }
+        val vScroll = rememberScrollableState { d ->
+            val old = scrollY; scrollY = (scrollY - d).coerceIn(0f, maxY); old - scrollY
+        }
+
+        /** Snap a time to nearby edges/playhead; returns the adjustment in ms (0 if none). */
+        fun snapDelta(times: List<Long>, ignoreId: Long): Long {
+            val candidates = buildList {
+                add(0L); add(engine.playhead)
+                state.layers.forEach { if (it.id != ignoreId) { add(it.startMs); add(it.endMs) } }
+            }
+            val limit = snapPx / pxNow
+            var best: Long? = null
+            for (t in times) for (c in candidates) {
+                val d = c - t
+                if (abs(d) <= limit && (best == null || abs(d) < abs(best))) best = d
+            }
+            return best ?: 0L
+        }
+
+        var lastSnapped by remember { mutableStateOf(false) }
+        fun tick(snapped: Boolean) {
+            if (snapped && !lastSnapped) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            lastSnapped = snapped
+        }
+
+        Column(Modifier.fillMaxSize()) {
+            // ---------- Ruler ----------
+            Row(Modifier.height(RulerH).fillMaxWidth()) {
+                Box(
+                    Modifier.width(LabelW).fillMaxHeight().background(Palette.Surface),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(
+                        formatTime(engine.playhead),
+                        color = Palette.Accent, fontSize = 13.sp,
+                        modifier = Modifier.padding(start = 12.dp),
+                    )
+                }
+                Ruler(
+                    px = px, scrollX = scrollX,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown()
+                                engine.pause()
+                                engine.seek(xToMs(down.position.x))
+                                down.consume()
+                                do {
+                                    val e = awaitPointerEvent()
+                                    e.changes.forEach {
+                                        if (it.pressed) { engine.seek(xToMs(it.position.x)); it.consume() }
+                                    }
+                                } while (e.changes.any { it.pressed })
+                            }
+                        },
+                )
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
+
+            // ---------- Rows ----------
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clipToBounds()
+                    .scrollable(hScroll, Orientation.Horizontal)
+                    .scrollable(vScroll, Orientation.Vertical)
+                    .pointerInput(Unit) { // two-finger pinch zoom, centred on the fingers
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            do {
+                                val e = awaitPointerEvent()
+                                if (e.changes.count { it.pressed } >= 2) {
+                                    val z = e.calculateZoom()
+                                    if (z != 1f) {
+                                        val cx = e.calculateCentroid().x - labelWpx
+                                        val msAt = (cx + scrollX) / pxNow
+                                        val newPx = (pxNow * z).coerceIn(fit * 0.5f, 1.5f)
+                                        zoom = newPx
+                                        scrollX = (msAt * newPx - cx).coerceAtLeast(0f)
+                                    }
+                                    e.changes.forEach { it.consume() }
+                                }
+                            } while (e.changes.any { it.pressed })
+                        }
+                    }
+                    .pointerInput(Unit) { detectTapGestures { state.selectedId = null } },
+            ) {
+                // empty-row backdrop so the label column reads as one strip
+                Box(Modifier.width(LabelW).fillMaxHeight().background(Palette.Surface))
+
+                if (state.layers.isEmpty()) {
+                    Text(
+                        "Add a clip from the sidebar  ›",
+                        color = Palette.TextLo, fontSize = 14.sp,
+                        modifier = Modifier.align(Alignment.Center),
+                    )
+                }
+
+                state.layers.forEachIndexed { index, layer ->
+                    key(layer.id) {
+                        val target = index * rowHpx
+                        val animY by animateFloatAsState(
+                            target, spring(stiffness = Spring.StiffnessMediumLow), label = "rowY",
+                        )
+                        val y = if (draggingRow == layer.id) target + dragRowOffset else animY
+                        LayerRow(
+                            layer = layer,
+                            index = index,
+                            selected = state.selectedId == layer.id,
+                            px = px,
+                            scrollX = scrollX,
+                            modifier = Modifier.offset { IntOffset(0, (y - scrollY).roundToInt()) },
+                            onSelect = { state.selectedId = layer.id },
+                            onToggleVisible = { state.update(layer.id) { it.copy(visible = !it.visible) } },
+                            labelDrag = Modifier.pointerInput(layer.id) {
+                                detectVerticalDragGestures(
+                                    onDragStart = {
+                                        draggingRow = layer.id; dragRowOffset = 0f
+                                        state.selectedId = layer.id
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    },
+                                    onDragEnd = { draggingRow = null; dragRowOffset = 0f },
+                                    onDragCancel = { draggingRow = null; dragRowOffset = 0f },
+                                ) { change, dy ->
+                                    change.consume()
+                                    dragRowOffset += dy
+                                    val i = state.layers.indexOfFirst { it.id == layer.id }
+                                    if (dragRowOffset > rowHpx / 2 && i < state.layers.lastIndex) {
+                                        state.moveRow(layer.id, +1); dragRowOffset -= rowHpx
+                                    } else if (dragRowOffset < -rowHpx / 2 && i > 0) {
+                                        state.moveRow(layer.id, -1); dragRowOffset += rowHpx
+                                    }
+                                }
+                            },
+                            barDrag = Modifier.pointerInput(layer.id) {
+                                var origStart = 0L
+                                var acc = 0f
+                                detectHorizontalDragGestures(
+                                    onDragStart = {
+                                        state.selectedId = layer.id
+                                        origStart = state.find(layer.id)?.startMs ?: 0L
+                                        acc = 0f
+                                    },
+                                ) { change, dx ->
+                                    change.consume()
+                                    acc += dx
+                                    val l = state.find(layer.id) ?: return@detectHorizontalDragGestures
+                                    val raw = (origStart + acc / pxNow).toLong()
+                                    val s = snapDelta(listOf(raw, raw + l.durationMs), l.id)
+                                    tick(s != 0L)
+                                    state.update(l.id) { it.copy(startMs = max(0L, raw + s)) }
+                                }
+                            },
+                            leftHandle = Modifier.pointerInput(layer.id) {
+                                var orig: Layer? = null
+                                var acc = 0f
+                                detectHorizontalDragGestures(
+                                    onDragStart = { orig = state.find(layer.id); acc = 0f },
+                                ) { change, dx ->
+                                    change.consume()
+                                    acc += dx
+                                    val o = orig ?: return@detectHorizontalDragGestures
+                                    val raw = (o.startMs + acc / pxNow).toLong()
+                                    val s = snapDelta(listOf(raw), o.id)
+                                    tick(s != 0L)
+                                    var delta = raw + s - o.startMs
+                                    delta = delta.coerceAtMost(o.durationMs - MIN_LEN_MS)
+                                    delta = delta.coerceAtLeast(-o.startMs)
+                                    if (o.kind == LayerKind.VIDEO) delta = delta.coerceAtLeast(-o.sourceInMs)
+                                    state.update(o.id) {
+                                        it.copy(
+                                            startMs = o.startMs + delta,
+                                            durationMs = o.durationMs - delta,
+                                            sourceInMs = if (o.kind == LayerKind.VIDEO) o.sourceInMs + delta else 0,
+                                        )
+                                    }
+                                    if (o.kind == LayerKind.VIDEO) { engine.pause(); engine.seek(o.startMs + delta) }
+                                }
+                            },
+                            rightHandle = Modifier.pointerInput(layer.id) {
+                                var orig: Layer? = null
+                                var acc = 0f
+                                detectHorizontalDragGestures(
+                                    onDragStart = { orig = state.find(layer.id); acc = 0f },
+                                ) { change, dx ->
+                                    change.consume()
+                                    acc += dx
+                                    val o = orig ?: return@detectHorizontalDragGestures
+                                    val raw = (o.endMs + acc / pxNow).toLong()
+                                    val s = snapDelta(listOf(raw), o.id)
+                                    tick(s != 0L)
+                                    var dur = (raw + s - o.startMs).coerceAtLeast(MIN_LEN_MS)
+                                    if (o.kind == LayerKind.VIDEO) dur = dur.coerceAtMost(o.sourceDurationMs - o.sourceInMs)
+                                    state.update(o.id) { it.copy(durationMs = dur) }
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        // ---------- Playhead ----------
+        Canvas(Modifier.fillMaxSize()) {
+            val x = labelWpx + engine.playhead * px - scrollX
+            if (x >= labelWpx - 1) {
+                drawLine(Palette.Accent, Offset(x, rulerHpx * 0.25f), Offset(x, size.height), 2.dp.toPx())
+                val w = 10.dp.toPx()
+                drawRoundRect(
+                    Palette.Accent, Offset(x - w / 2, 3.dp.toPx()), Size(w, rulerHpx * 0.42f),
+                    CornerRadius(3.dp.toPx()),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LayerRow(
+    layer: Layer,
+    index: Int,
+    selected: Boolean,
+    px: Float,
+    scrollX: Float,
+    modifier: Modifier,
+    onSelect: () -> Unit,
+    onToggleVisible: () -> Unit,
+    labelDrag: Modifier,
+    barDrag: Modifier,
+    leftHandle: Modifier,
+    rightHandle: Modifier,
+) {
+    val density = LocalDensity.current
+    val color = if (layer.kind == LayerKind.VIDEO) Palette.Video else Palette.Text
+    Row(modifier.height(RowH).fillMaxWidth()) {
+        // ----- label -----
+        Row(
+            Modifier
+                .width(LabelW)
+                .fillMaxHeight()
+                .background(if (selected) Palette.SurfaceHi else Palette.Surface)
+                .pointerInput(layer.id) { detectTapGestures { onSelect() } }
+                .then(labelDrag),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.width(3.dp).fillMaxHeight().padding(vertical = 10.dp).background(color.copy(alpha = if (selected) 1f else 0.5f)))
+            Box(
+                Modifier
+                    .size(36.dp)
+                    .pointerInput(layer.id) { detectTapGestures { onToggleVisible() } },
+                contentAlignment = Alignment.Center,
+            ) {
+                GlyphIcon(
+                    if (layer.visible) Glyph.EYE else Glyph.EYE_OFF,
+                    tint = if (layer.visible) Palette.TextLo else Palette.Line, size = 16.dp,
+                )
+            }
+            Text(
+                layer.name,
+                color = if (selected) Palette.TextHi else Palette.TextLo,
+                fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(end = 8.dp),
+            )
+        }
+        // ----- track -----
+        Box(
+            Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .background(if (index % 2 == 0) Palette.Bg else Palette.RowAlt)
+                .clipToBounds()
+        ) {
+            val x = layer.startMs * px - scrollX
+            val w = with(density) { (layer.durationMs * px).toDp() }
+            val shape = RoundedCornerShape(7.dp)
+            Box(
+                Modifier
+                    .offset { IntOffset(x.roundToInt(), 0) }
+                    .width(w)
+                    .fillMaxHeight()
+                    .padding(vertical = 7.dp)
+                    .clip(shape)
+                    .background(color.copy(alpha = if (layer.visible) 0.88f else 0.25f))
+                    .then(if (selected) Modifier.border(1.5.dp, Color.White, shape) else Modifier)
+                    .pointerInput(layer.id) { detectTapGestures { onSelect() } }
+                    .then(barDrag),
+            ) {
+                Text(
+                    if (layer.kind == LayerKind.TEXT) layer.text else layer.name,
+                    color = Color.White.copy(alpha = 0.92f), fontSize = 12.sp,
+                    maxLines = 1, overflow = TextOverflow.Clip,
+                    modifier = Modifier.align(Alignment.CenterStart).padding(horizontal = if (selected) 18.dp else 8.dp),
+                )
+                if (selected) {
+                    Handle(leftHandle.align(Alignment.CenterStart))
+                    Handle(rightHandle.align(Alignment.CenterEnd))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Handle(modifier: Modifier) {
+    Box(modifier.width(16.dp).fillMaxHeight().background(Color.White.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
+        Box(Modifier.width(2.dp).height(14.dp).clip(RoundedCornerShape(1.dp)).background(Color.White))
+    }
+}
+
+@Composable
+private fun Ruler(px: Float, scrollX: Float, modifier: Modifier) {
+    val measurer = rememberTextMeasurer()
+    val labelStyle = TextStyle(color = Palette.TextLo, fontSize = 10.sp)
+    Canvas(modifier.background(Palette.Surface)) {
+        val steps = longArrayOf(100, 250, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000)
+        val major = steps.firstOrNull { it * px >= 64.dp.toPx() } ?: 60000L
+        val minor = major / 5
+        val showMinor = minor * px >= 7.dp.toPx()
+        val unit = if (showMinor) minor else major
+        val firstMs = (scrollX / px / unit).toLong() * unit
+        val lastMs = ((scrollX + size.width) / px).toLong() + unit
+        var t = firstMs
+        while (t <= lastMs) {
+            val x = t * px - scrollX
+            val isMajor = t % major == 0L
+            val h = if (isMajor) size.height * 0.38f else size.height * 0.18f
+            drawLine(
+                if (isMajor) Palette.TextLo else Palette.Line,
+                Offset(x, size.height - h), Offset(x, size.height), 1.dp.toPx(),
+            )
+            if (isMajor) {
+                val label = if (major < 1000) formatTime(t) else formatTime(t).substringBefore('.')
+                drawText(measurer, label, Offset(x + 4.dp.toPx(), 3.dp.toPx()), labelStyle)
+            }
+            t += unit
+        }
+    }
+}
+
+@Suppress("unused")
+private val unusedSpacer: @Composable () -> Unit = { Spacer(Modifier) }
