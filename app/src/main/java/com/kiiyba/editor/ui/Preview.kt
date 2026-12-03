@@ -54,7 +54,7 @@ import kotlin.math.roundToInt
 @UnstableApi
 @Composable
 fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = Modifier) {
-    Column(modifier.padding(start = 12.dp, end = 10.dp, top = 12.dp, bottom = 10.dp)) {
+    Column(modifier.padding(start = 4.dp, end = 12.dp, top = 12.dp, bottom = 10.dp)) {
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             BoxWithConstraints(
                 Modifier

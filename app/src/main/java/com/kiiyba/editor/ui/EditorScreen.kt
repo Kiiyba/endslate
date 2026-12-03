@@ -72,7 +72,7 @@ import kotlinx.coroutines.withContext
 private enum class Panel { LAYER, EXPORT }
 
 /**
- * Landscape layout:  [ preview 1/3 ][ timeline 2/3 ][ rail ]
+ * Landscape layout:  [ rail ][ timeline 2/3 ][ preview 1/3 ]
  * Panels slide out from the rail over the timeline and tuck away again.
  */
 @UnstableApi
@@ -127,12 +127,8 @@ fun EditorScreen() {
             .background(Palette.Bg)
             .safeDrawingPadding()
     ) {
-        PreviewPane(state, engine, Modifier.weight(1f).fillMaxHeight())
-
         Box(Modifier.weight(2f).fillMaxHeight()) {
             Row(Modifier.fillMaxSize()) {
-                Timeline(state, engine, Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp)))
-
                 // ---------- Rail ----------
                 Column(
                     Modifier.width(58.dp).fillMaxHeight().background(Palette.Bg).padding(vertical = 10.dp),
@@ -157,12 +153,13 @@ fun EditorScreen() {
                     Spacer(Modifier.weight(1f))
                     RailButton(Glyph.EXPORT, active = panel == Panel.EXPORT, accent = true) { openPanel(Panel.EXPORT) }
                 }
+                Timeline(state, engine, Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(12.dp)))
             }
 
             // ---------- Sliding panel ----------
             SlidingPanel(
                 visible = panel != null,
-                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 62.dp, top = 8.dp, bottom = 8.dp),
+                modifier = Modifier.align(Alignment.CenterStart).padding(start = 62.dp, top = 8.dp, bottom = 8.dp),
             ) {
                 val shape = RoundedCornerShape(16.dp)
                 Box(
@@ -200,6 +197,8 @@ fun EditorScreen() {
                 }
             }
         }
+
+        PreviewPane(state, engine, Modifier.weight(1f).fillMaxHeight())
     }
 }
 
@@ -207,8 +206,8 @@ fun EditorScreen() {
 private fun SlidingPanel(visible: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
     AnimatedVisibility(
         visible = visible,
-        enter = slideInHorizontally(tween(220)) { it / 4 } + fadeIn(tween(180)),
-        exit = slideOutHorizontally(tween(180)) { it / 4 } + fadeOut(tween(140)),
+        enter = slideInHorizontally(tween(220)) { -it / 4 } + fadeIn(tween(180)),
+        exit = slideOutHorizontally(tween(180)) { -it / 4 } + fadeOut(tween(140)),
         modifier = modifier,
     ) { content() }
 }
