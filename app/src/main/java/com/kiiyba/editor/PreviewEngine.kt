@@ -23,6 +23,15 @@ class PreviewEngine(context: Context) {
         pauseAtEndOfMediaItems = true
     }
 
+    /** Project frame rate; the playhead always sits on a frame of this rate. */
+    var fps: Float = 30f
+        set(value) { field = value; playhead = snapToFrame(clock.toLong(), value) }
+
+    // Precise internal clock (ms). The visible playhead is this, rounded to a frame,
+    // so slow screen frames never make it creep or stall between frames.
+    private var clock = 0.0
+        set(value) { field = value; playhead = snapToFrame(value.toLong(), fps) }
+
     var playhead by mutableLongStateOf(0L); private set
     var playing by mutableStateOf(false); private set
     var videoVisible by mutableStateOf(false); private set
@@ -56,22 +65,22 @@ class PreviewEngine(context: Context) {
         }
         player.setMediaItems(items)
         player.prepare()
-        playhead = playhead.coerceIn(0, totalMs)
-        sync(playhead)
+        clock = clock.coerceIn(0.0, totalMs.toDouble())
+        sync(clock.toLong())
     }
 
     fun seek(t: Long) {
-        playhead = t.coerceIn(0, totalMs)
-        sync(playhead)
+        clock = snapToFrame(t, fps).coerceIn(0, totalMs).toDouble()
+        sync(clock.toLong())
     }
 
     fun toggle() = if (playing) pause() else play()
 
     fun play() {
         if (segs.isEmpty()) return
-        if (playhead >= totalMs - 40) playhead = 0
+        if (clock >= totalMs - 40) clock = 0.0
         playing = true
-        sync(playhead)
+        sync(clock.toLong())
     }
 
     fun pause() {
@@ -108,22 +117,18 @@ class PreviewEngine(context: Context) {
 
         val finished: Boolean
         if (idx < 0) {
-            playhead += deltaMs
-            finished = playhead >= s.endMs
+            clock += deltaMs
+            finished = clock >= s.endMs
         } else {
             val onItem = player.currentMediaItemIndex == idx
-            if (onItem) playhead = (s.startMs + player.currentPosition).coerceIn(s.startMs, s.endMs)
+            if (onItem) clock = (s.startMs + player.currentPosition).coerceIn(s.startMs, s.endMs).toDouble()
             // pauseAtEndOfMediaItems flips playWhenReady off when the clip runs out.
-            finished = (onItem && !player.playWhenReady) || playhead >= s.endMs - 5
+            finished = (onItem && !player.playWhenReady) || clock >= s.endMs - 5
         }
 
         if (finished) {
-            if (i + 1 >= segs.size) { // end of timeline: loop
-                playhead = 0
-            } else {
-                playhead = s.endMs
-            }
-            sync(playhead)
+            clock = if (i + 1 >= segs.size) 0.0 else s.endMs.toDouble() // end of timeline: loop
+            sync(clock.toLong())
         }
     }
 

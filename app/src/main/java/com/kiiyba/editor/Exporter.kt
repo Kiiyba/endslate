@@ -15,6 +15,7 @@ import androidx.media3.common.util.UnstableApi
 import android.graphics.Matrix
 import androidx.media3.common.util.Size
 import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.OverlaySettings
 import androidx.media3.effect.RgbMatrix
@@ -56,6 +57,7 @@ object Exporter {
         layers: List<Layer>,
         canvasW: Int,
         canvasH: Int,
+        fps: Float,
         onProgress: (Int) -> Unit,
     ): Uri = coroutineScope {
         val segments = buildSegments(layers)
@@ -80,7 +82,7 @@ object Exporter {
                     .setUri(Uri.fromFile(black))
                     .setImageDurationMs(s.lengthMs)
                     .build()
-                EditedMediaItem.Builder(item).setFrameRate(30).build()
+                EditedMediaItem.Builder(item).setFrameRate(kotlin.math.round(fps).toInt().coerceAtLeast(1)).build()
             }
         }
 
@@ -92,6 +94,9 @@ object Exporter {
                 VideoTransform(segments, canvasW, canvasH),   // animated position/scale/rotation
                 VideoOpacity(segments),                       // animated fade (over black)
                 OverlayEffect(ImmutableList.copyOf<TextureOverlay>(texts.map { TextLayerOverlay(it, canvasW, canvasH) })),
+                // One steady frame rate for the whole video. Mixing 30 and 60 fps clips
+                // (or phones' slightly uneven timing) is a classic cause of judder.
+                FrameDropEffect.createDefaultFrameDropEffect(fps),
             ),
         )
 

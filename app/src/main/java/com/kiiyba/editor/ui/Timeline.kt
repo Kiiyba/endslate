@@ -68,6 +68,8 @@ import com.kiiyba.editor.Layer
 import com.kiiyba.editor.LayerKind
 import com.kiiyba.editor.PreviewEngine
 import com.kiiyba.editor.keyTimes
+import com.kiiyba.editor.snapToFrame
+import com.kiiyba.editor.formatTimecode
 import com.kiiyba.editor.shiftKeys
 import kotlin.math.abs
 import kotlin.math.max
@@ -87,7 +89,26 @@ private const val MIN_LEN_MS = 100L
  */
 @UnstableApi
 @Composable
-fun Timeline(state: EditorState, engine: PreviewEngine, modifier: Modifier = Modifier) {
+fun Timeline(
+    state: EditorState,
+    engine: PreviewEngine,
+    modifier: Modifier = Modifier,
+    onTapOutsidePanel: () -> Unit = {},   // single taps on layers / empty space
+    onOpenLayer: () -> Unit = {},          // double tap on a layer
+) {
+    // Double-tap detection done by hand so a single tap selects instantly
+    // (the built-in double-tap detector delays every single tap by ~300 ms).
+    var lastTapId by remember { mutableStateOf<Long?>(null) }
+    var lastTapAt by remember { mutableStateOf(0L) }
+    fun tapLayer(id: Long) {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (lastTapId == id && now - lastTapAt < 350) {
+            state.selectedId = id; onOpenLayer(); lastTapId = null
+        } else {
+            state.selectedId = id; onTapOutsidePanel(); lastTapId = id; lastTapAt = now
+        }
+    }
+
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
     val rowHpx = with(density) { RowH.toPx() }
@@ -163,14 +184,10 @@ fun Timeline(state: EditorState, engine: PreviewEngine, modifier: Modifier = Mod
                     Modifier.width(LabelW).fillMaxHeight().background(Palette.Surface),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    Text(
-                        formatTime(engine.playhead),
-                        color = Palette.Accent, fontSize = 13.sp,
-                        modifier = Modifier.padding(start = 12.dp),
-                    )
+                    PlayheadClock(state, engine, Modifier.padding(start = 12.dp))
                 }
                 Ruler(
-                    px = px, scrollX = scrollX,
+                    px = px, scrollX = scrollX, fps = state.fps,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
@@ -208,18 +225,21 @@ fun Timeline(state: EditorState, engine: PreviewEngine, modifier: Modifier = Mod
                                 if (e.changes.count { it.pressed } >= 2) {
                                     val z = e.calculateZoom()
                                     if (z != 1f) {
-                                        val cx = e.calculateCentroid().x - labelWpx
-                                        val msAt = (cx + scrollX) / pxNow
+                                        // Zoom around the playhead: it stays put on screen
+                                        // (or is brought to the middle if it was off-screen).
+                                        val ph = engine.playhead.toFloat()
+                                        val onScreen = ph * pxNow - scrollX
+                                        val anchor = if (onScreen in 0f..trackW) onScreen else trackW / 2f
                                         val newPx = (pxNow * z).coerceIn(fit * 0.5f, max(1.5f, fit))
                                         zoom = newPx
-                                        scrollX = (msAt * newPx - cx).coerceAtLeast(0f)
+                                        scrollX = (ph * newPx - anchor).coerceIn(0f, max(0f, total * newPx - trackW * 0.6f))
                                     }
                                     e.changes.forEach { it.consume() }
                                 }
                             } while (e.changes.any { it.pressed })
                         }
                     }
-                    .pointerInput(Unit) { detectTapGestures { state.selectedId = null } },
+                    .pointerInput(Unit) { detectTapGestures { state.selectedId = null; onTapOutsidePanel() } },
             ) {
                 // empty-row backdrop so the label column reads as one strip
                 Box(Modifier.width(LabelW).fillMaxHeight().background(Palette.Surface))
@@ -246,7 +266,7 @@ fun Timeline(state: EditorState, engine: PreviewEngine, modifier: Modifier = Mod
                             px = px,
                             scrollX = scrollX,
                             modifier = Modifier.offset { IntOffset(0, (y - scrollY).roundToInt()) },
-                            onSelect = { state.selectedId = layer.id },
+                            onSelect = { tapLayer(layer.id) },
                             onToggleVisible = { state.toggleVisible(layer.id) },
                             labelDrag = Modifier.pointerInput(layer.id) {
                                 detectVerticalDragGestures(
@@ -284,7 +304,7 @@ fun Timeline(state: EditorState, engine: PreviewEngine, modifier: Modifier = Mod
                                     val raw = (origStart + acc / pxNow).toLong()
                                     val s = snapDelta(listOf(raw, raw + l.durationMs), l.id)
                                     tick(s != 0L)
-                                    state.update(l.id) { it.copy(startMs = max(0L, raw + s)) }
+                                    state.update(l.id) { it.copy(startMs = snapToFrame(max(0L, raw + s), state.fps)) }
                                 }
                             },
                             leftHandle = Modifier.pointerInput(layer.id) {
@@ -299,7 +319,7 @@ fun Timeline(state: EditorState, engine: PreviewEngine, modifier: Modifier = Mod
                                     val raw = (o.startMs + acc / pxNow).toLong()
                                     val s = snapDelta(listOf(raw), o.id)
                                     tick(s != 0L)
-                                    var delta = raw + s - o.startMs
+                                    var delta = snapToFrame(raw + s, state.fps) - o.startMs
                                     delta = delta.coerceAtMost(o.durationMs - MIN_LEN_MS)
                                     delta = delta.coerceAtLeast(-o.startMs)
                                     if (o.kind == LayerKind.VIDEO) delta = delta.coerceAtLeast(-o.sourceInMs)
@@ -328,7 +348,7 @@ fun Timeline(state: EditorState, engine: PreviewEngine, modifier: Modifier = Mod
                                     val raw = (o.endMs + acc / pxNow).toLong()
                                     val s = snapDelta(listOf(raw), o.id)
                                     tick(s != 0L)
-                                    var dur = (raw + s - o.startMs).coerceAtLeast(MIN_LEN_MS)
+                                    var dur = (snapToFrame(raw + s, state.fps) - o.startMs).coerceAtLeast(MIN_LEN_MS)
                                     if (o.kind == LayerKind.VIDEO) dur = dur.coerceAtMost(o.sourceDurationMs - o.sourceInMs)
                                     state.update(o.id) { it.copy(durationMs = dur) }
                                 }
@@ -464,15 +484,26 @@ private fun Handle(modifier: Modifier) {
 }
 
 @Composable
-private fun Ruler(px: Float, scrollX: Float, modifier: Modifier) {
+private fun Ruler(px: Float, scrollX: Float, fps: Float, modifier: Modifier) {
     val measurer = rememberTextMeasurer()
-    Canvas(modifier.background(Palette.Surface)) { drawRuler(px, scrollX, measurer) }
+    Canvas(modifier.background(Palette.Surface)) { drawRuler(px, scrollX, measurer, fps) }
 }
 
 private val RulerLabelStyle = TextStyle(color = Palette.TextLo, fontSize = 10.sp)
 
 /** Tick marks + time labels. Separate from the composable so it can be tested on its own. */
-internal fun DrawScope.drawRuler(px: Float, scrollX: Float, measurer: TextMeasurer) {
+internal fun DrawScope.drawRuler(px: Float, scrollX: Float, measurer: TextMeasurer, fps: Float = 30f) {
+    // Zoomed in far enough: a tick for every frame.
+    val frameW = 1000f / fps * px
+    if (frameW >= 7.dp.toPx()) {
+        var f = (scrollX / px * fps / 1000f).toLong()
+        while (true) {
+            val x = f * 1000f / fps * px - scrollX
+            if (x > size.width) break
+            drawLine(Palette.Line, Offset(x, size.height * 0.88f), Offset(x, size.height), 1.dp.toPx())
+            f++
+        }
+    }
     val steps = longArrayOf(100, 250, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000)
     val major = steps.firstOrNull { it * px >= 64.dp.toPx() } ?: 60000L
     val minor = major / 5
@@ -501,3 +532,10 @@ internal fun DrawScope.drawRuler(px: Float, scrollX: Float, measurer: TextMeasur
     }
 }
 
+
+/** Its own small composable, so only this label redraws as the playhead moves. */
+@UnstableApi
+@Composable
+private fun PlayheadClock(state: EditorState, engine: PreviewEngine, modifier: Modifier) {
+    Text(formatTimecode(engine.playhead, state.fps), color = Palette.Accent, fontSize = 13.sp, modifier = modifier)
+}

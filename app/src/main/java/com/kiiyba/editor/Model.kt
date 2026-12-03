@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +51,7 @@ data class Project(
     val nextId: Long = 1,
     val clipCount: Int = 0,
     val textCount: Int = 0,
+    val fps: Float = 30f,
 )
 
 /**
@@ -64,6 +66,8 @@ class EditorState(initial: Project = Project()) {
     var selectedId by mutableStateOf<Long?>(null)
     var canvasW by mutableIntStateOf(1080)
     var canvasH by mutableIntStateOf(1920)
+    /** Project frame rate: set from the first clip, changeable in the export panel. */
+    var fps by mutableFloatStateOf(30f)
     private var hasCanvas = false
     private var nextId = 1L
     private var clipCount = 0
@@ -85,12 +89,12 @@ class EditorState(initial: Project = Project()) {
     /** True if there are edits not yet recorded as an undo step. */
     val hasPendingChanges: Boolean get() = history[index] != snapshot()
 
-    fun snapshot() = Project(layers.toList(), canvasW, canvasH, hasCanvas, nextId, clipCount, textCount)
+    fun snapshot() = Project(layers.toList(), canvasW, canvasH, hasCanvas, nextId, clipCount, textCount, fps)
 
     private fun restore(p: Project) {
         layers.clear(); layers.addAll(p.layers)
         canvasW = p.canvasW; canvasH = p.canvasH; hasCanvas = p.hasCanvas
-        nextId = maxOf(nextId, p.nextId); clipCount = p.clipCount; textCount = p.textCount
+        nextId = maxOf(nextId, p.nextId); clipCount = p.clipCount; textCount = p.textCount; fps = p.fps
         if (layers.none { it.id == selectedId }) selectedId = null
     }
 
@@ -143,13 +147,15 @@ class EditorState(initial: Project = Project()) {
     }
 
     fun addClip(info: ClipInfo) {
-        if (!hasCanvas) { // first clip decides the frame size
-            canvasW = info.width.even(); canvasH = info.height.even(); hasCanvas = true
+        if (!hasCanvas) { // first clip decides the frame size and frame rate
+            canvasW = info.width.even(); canvasH = info.height.even(); fps = info.fps; hasCanvas = true
         }
-        val start = layers.filter { it.kind == LayerKind.VIDEO }.maxOfOrNull { it.endMs } ?: 0L
+        val start = snapToFrame(layers.filter { it.kind == LayerKind.VIDEO }.maxOfOrNull { it.endMs } ?: 0L, fps)
         val l = Layer(
             id = nextId++, kind = LayerKind.VIDEO, name = "Clip ${++clipCount}",
-            startMs = start, durationMs = info.durationMs,
+            startMs = start,
+            // whole frames only, so the clip's end lands on a frame too
+            durationMs = frameToMs((info.durationMs * fps / 1000.0).toLong(), fps).coerceAtMost(info.durationMs),
             uri = info.uri, sourceDurationMs = info.durationMs,
         )
         layers.add(0, l)
@@ -232,7 +238,7 @@ class EditorState(initial: Project = Project()) {
 
 private fun Int.even() = this - (this % 2)
 
-data class ClipInfo(val uri: Uri, val width: Int, val height: Int, val durationMs: Long)
+data class ClipInfo(val uri: Uri, val width: Int, val height: Int, val durationMs: Long, val fps: Float = 30f)
 
 fun readClipInfo(context: Context, uri: Uri): ClipInfo {
     val r = MediaMetadataRetriever()
@@ -242,7 +248,8 @@ fun readClipInfo(context: Context, uri: Uri): ClipInfo {
         val h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 1920
         val rot = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
         val dur = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-        return if (rot == 90 || rot == 270) ClipInfo(uri, h, w, dur) else ClipInfo(uri, w, h, dur)
+        val fps = readFrameRate(context, uri)
+        return if (rot == 90 || rot == 270) ClipInfo(uri, h, w, dur, fps) else ClipInfo(uri, w, h, dur, fps)
     } finally {
         r.release()
     }

@@ -52,6 +52,9 @@ import com.kiiyba.editor.PreviewEngine
 import com.kiiyba.editor.Prop
 import com.kiiyba.editor.R
 import com.kiiyba.editor.local
+import com.kiiyba.editor.track
+import com.kiiyba.editor.formatTimecode
+import androidx.compose.runtime.derivedStateOf
 import com.kiiyba.editor.value
 import kotlin.math.roundToInt
 
@@ -84,11 +87,10 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
             ) {
                 val w = constraints.maxWidth.toFloat()
                 val h = constraints.maxHeight.toFloat()
-                val t = engine.playhead
 
-                // The clip on screen, with its animated transform.
-                val video = engine.currentLayerId?.let { state.find(it) }
-                val vt = video?.local(t) ?: 0L
+                // PERFORMANCE: nothing in this block reads the playhead directly. Per-frame
+                // values are read inside graphicsLayer/offset lambdas, which re-run in the
+                // cheap drawing stage instead of rebuilding the whole preview 60x a second.
                 AndroidView(
                     factory = { ctx ->
                         (LayoutInflater.from(ctx).inflate(R.layout.player_view, null) as PlayerView)
@@ -97,14 +99,14 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            if (video != null) {
-                                translationX = (video.value(Prop.X, vt) - 0.5f) * w
-                                translationY = (video.value(Prop.Y, vt) - 0.5f) * h
-                                val s = video.value(Prop.SCALE, vt)
-                                scaleX = s; scaleY = s
-                                rotationZ = video.value(Prop.ROTATION, vt)
-                                alpha = video.value(Prop.OPACITY, vt).coerceIn(0f, 1f)
-                            }
+                            val video = engine.currentLayerId?.let { state.find(it) } ?: return@graphicsLayer
+                            val vt = video.local(engine.playhead)
+                            translationX = (video.value(Prop.X, vt) - 0.5f) * w
+                            translationY = (video.value(Prop.Y, vt) - 0.5f) * h
+                            val s = video.value(Prop.SCALE, vt)
+                            scaleX = s; scaleY = s
+                            rotationZ = video.value(Prop.ROTATION, vt)
+                            alpha = video.value(Prop.OPACITY, vt).coerceIn(0f, 1f)
                         },
                 )
                 if (!engine.videoVisible) Box(Modifier.fillMaxSize().background(Color.Black))
@@ -113,10 +115,15 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
                     Text("No clips yet", color = Palette.TextLo, fontSize = 12.sp, modifier = Modifier.align(Alignment.Center))
                 }
 
-                // Text layers active at the playhead, bottom row first so the top row draws last.
-                state.layers.asReversed().forEach { layer ->
-                    if (layer.kind == LayerKind.TEXT && layer.activeAt(t)) key(layer.id) {
-                        PreviewText(layer, layer.local(t), w, h, state.selectedId == layer.id) {
+                // Only rebuilt when a text layer appears/disappears, not every frame.
+                val activeTexts by remember {
+                    derivedStateOf {
+                        state.layers.filter { it.kind == LayerKind.TEXT && it.activeAt(engine.playhead) }.asReversed()
+                    }
+                }
+                activeTexts.forEach { layer ->
+                    key(layer.id) {
+                        PreviewText(layer, { engine.playhead }, w, h, state.selectedId == layer.id) {
                             state.selectedId = layer.id
                         }
                     }
@@ -126,11 +133,7 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
 
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "${formatTime(engine.playhead)}  /  ${formatTime(engine.totalMs)}",
-                color = Palette.TextLo, fontSize = 12.sp,
-                modifier = Modifier.weight(1f),
-            )
+            PlayTime(state, engine, Modifier.weight(1f))
             Box(
                 Modifier
                     .size(40.dp)
@@ -145,16 +148,30 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
     }
 }
 
-/** Same maths as the exporter (size × scale, centred on x/y), so the preview matches the video. */
+/** Its own small composable, so only this text redraws as the playhead moves. */
+@UnstableApi
+@Composable
+private fun PlayTime(state: EditorState, engine: PreviewEngine, modifier: Modifier) {
+    Text(
+        "${formatTimecode(engine.playhead, state.fps)}  /  ${formatTimecode(engine.totalMs, state.fps)}",
+        color = Palette.TextLo, fontSize = 12.sp, modifier = modifier,
+    )
+}
+
+/**
+ * Same maths as the exporter (size × scale, centred on x/y), so the preview matches the video.
+ * The text is laid out once at its largest size; per-frame motion (position, scale, rotation,
+ * fade, animated size) is applied in the cheap offset/graphicsLayer stages.
+ */
 @Composable
 private fun PreviewText(
-    layer: Layer, lt: Long, w: Float, h: Float, selected: Boolean, onSelect: () -> Unit,
+    layer: Layer, playhead: () -> Long, w: Float, h: Float, selected: Boolean, onSelect: () -> Unit,
 ) {
     val density = LocalDensity.current
     var size by remember { mutableStateOf(IntSize.Zero) }
-    val fontPx = layer.value(Prop.TEXT_SIZE, lt) * w
-    val x = layer.value(Prop.X, lt)
-    val y = layer.value(Prop.Y, lt)
+    val sizeTrack = layer.track(Prop.TEXT_SIZE)
+    val maxSize = (sizeTrack.keys.map { it.v } + sizeTrack.base).max().coerceAtLeast(0.001f)
+    val fontPx = maxSize * w
     Text(
         text = layer.text,
         softWrap = false,
@@ -167,10 +184,15 @@ private fun PreviewText(
         modifier = Modifier
             .onSizeChanged { size = it }
             .offset {
-                IntOffset((x * w - size.width / 2f).roundToInt(), (y * h - size.height / 2f).roundToInt())
+                val lt = layer.local(playhead())
+                IntOffset(
+                    (layer.value(Prop.X, lt) * w - size.width / 2f).roundToInt(),
+                    (layer.value(Prop.Y, lt) * h - size.height / 2f).roundToInt(),
+                )
             }
             .graphicsLayer {
-                val s = layer.value(Prop.SCALE, lt)
+                val lt = layer.local(playhead())
+                val s = layer.value(Prop.SCALE, lt) * layer.value(Prop.TEXT_SIZE, lt) / maxSize
                 scaleX = s; scaleY = s
                 rotationZ = layer.value(Prop.ROTATION, lt)
                 alpha = layer.value(Prop.OPACITY, lt).coerceIn(0f, 1f)

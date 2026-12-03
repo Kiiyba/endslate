@@ -12,6 +12,8 @@ import com.kiiyba.editor.local
 import com.kiiyba.editor.nextKey
 import com.kiiyba.editor.prevKey
 import com.kiiyba.editor.track
+import com.kiiyba.editor.fpsLabel
+import androidx.compose.runtime.mutableLongStateOf
 import kotlin.math.roundToInt
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.text.style.TextAlign
@@ -168,6 +170,8 @@ fun EditorScreen(
         lifecycle.addObserver(obs)
         onDispose { lifecycle.removeObserver(obs) }
     }
+    // The playhead snaps to the project's frame rate.
+    LaunchedEffect(state) { snapshotFlow { state.fps }.collect { engine.fps = it } }
     // Drive the playhead once per screen frame.
     LaunchedEffect(Unit) {
         var last = 0L
@@ -207,7 +211,11 @@ fun EditorScreen(
     ) {
         Box(Modifier.weight(2f).fillMaxHeight()) {
             Column(Modifier.fillMaxSize()) {
-                Timeline(state, engine, Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(12.dp)))
+                Timeline(
+                    state, engine, Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(12.dp)),
+                    onTapOutsidePanel = { panel = null },
+                    onOpenLayer = { panel = Panel.LAYER; lastPanel = Panel.LAYER },
+                )
 
                 // ---------- Toolbar ----------
                 Row(
@@ -218,6 +226,7 @@ fun EditorScreen(
                     RailButton(Glyph.GRID) { engine.pause(); onOpenProjects() }
                     ToolbarDivider()
                     RailButton(Glyph.ADD_VIDEO) {
+                        panel = null
                         picker.launch(PickVisualMediaRequest(PickVisualMedia.VideoOnly))
                     }
                     RailButton(Glyph.ADD_TEXT) {
@@ -227,12 +236,14 @@ fun EditorScreen(
                     }
                     ToolbarDivider()
                     RailButton(Glyph.SPLIT, enabled = state.selected != null) {
+                        panel = null
                         val id = state.selectedId ?: return@RailButton
                         if (!state.split(id, engine.playhead)) {
                             Toast.makeText(context, "Move the playhead over the selected layer", Toast.LENGTH_SHORT).show()
                         }
                     }
                     RailButton(Glyph.TRASH, enabled = state.selected != null) {
+                        panel = null
                         state.selectedId?.let { state.delete(it) } // undoable like everything else
                     }
                     RailButton(Glyph.LAYER, active = panel == Panel.LAYER) { openPanel(Panel.LAYER) }
@@ -279,7 +290,7 @@ fun EditorScreen(
                                 scope.launch {
                                     try {
                                         Exporter.export(
-                                            context, state.layers.toList(), state.canvasW, state.canvasH,
+                                            context, state.layers.toList(), state.canvasW, state.canvasH, state.fps,
                                         ) { exportProgress = it }
                                         Toast.makeText(context, "Saved to Movies/Endslate", Toast.LENGTH_LONG).show()
                                     } catch (e: Exception) {
@@ -367,7 +378,11 @@ private fun LayerPanel(state: EditorState, engine: PreviewEngine, onClose: () ->
             Text("Tap a layer in the timeline to edit it.", color = Palette.TextLo, fontSize = 13.sp)
             return@Column
         }
-        val t = engine.playhead
+        // Follow the playhead only while paused, so playing doesn't rebuild the panel every frame.
+        var t by remember { mutableLongStateOf(engine.playhead) }
+        LaunchedEffect(engine) {
+            snapshotFlow { engine.playing to engine.playhead }.collect { (playing, ph) -> if (!playing) t = ph }
+        }
         val seekKey: (Long) -> Unit = { lt -> engine.pause(); engine.seek(layer.startMs + lt) }
 
         @Composable
@@ -569,6 +584,25 @@ private fun ExportPanel(
         }
         Spacer(Modifier.height(10.dp))
         Text("H.264 · saved to Movies/Endslate", color = Palette.TextLo, fontSize = 12.sp)
+        Spacer(Modifier.height(16.dp))
+        Label("Frame rate")
+        Spacer(Modifier.height(6.dp))
+        // Set automatically from the first clip; change it here.
+        val choices = (listOf(24f, 25f, 30f, 60f) + state.fps).distinct().sorted()
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            choices.forEach { f ->
+                val on = f == state.fps
+                Text(
+                    fpsLabel(f),
+                    color = if (on) Palette.Bg else Palette.TextHi, fontSize = 12.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (on) Palette.Accent else Palette.SurfaceHi)
+                        .clickable { state.fps = f; state.commit() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+            }
+        }
         Spacer(Modifier.weight(1f))
 
         if (progress >= 0) {

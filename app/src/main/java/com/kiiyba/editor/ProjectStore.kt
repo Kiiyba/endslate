@@ -142,6 +142,7 @@ object ProjectStore {
     fun toJson(p: Project): JSONObject = JSONObject().apply {
         put("canvasW", p.canvasW); put("canvasH", p.canvasH); put("hasCanvas", p.hasCanvas)
         put("nextId", p.nextId); put("clipCount", p.clipCount); put("textCount", p.textCount)
+        put("fps", p.fps.toDouble())
         put("layers", JSONArray().apply {
             p.layers.forEach { l ->
                 put(JSONObject().apply {
@@ -215,6 +216,7 @@ object ProjectStore {
             nextId = o.optLong("nextId", (layers.maxOfOrNull { it.id } ?: 0) + 1),
             clipCount = o.optInt("clipCount", 0),
             textCount = o.optInt("textCount", 0),
+            fps = o.optDouble("fps", 30.0).toFloat(),
         )
     }
 }
