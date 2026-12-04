@@ -12,6 +12,10 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.media3.common.C
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.OverlaySettings
@@ -79,7 +83,12 @@ object Exporter {
         onProgress: (Int) -> Unit,
         onStage: (String) -> Unit = {},
     ): Uri {
-        val visible = layers.filter { it.visible && (it.kind == LayerKind.VIDEO && it.uri != null || it.kind == LayerKind.TEXT && it.text.isNotBlank()) }
+        val visible = layers.filter {
+            it.visible && when (it.kind) {
+                LayerKind.VIDEO, LayerKind.AUDIO -> it.uri != null
+                LayerKind.TEXT -> it.text.isNotBlank()
+            }
+        }
         require(visible.isNotEmpty()) { "Nothing to export" }
         val totalMs = layers.filter { it.visible }.maxOf { it.endMs }
         val probes = withContext(Dispatchers.IO) {
@@ -123,17 +132,18 @@ object Exporter {
             )
             .build()
 
-        // Tracks 1..n: one per layer, top row first.
-        val tracks = layers.map { layer ->
+        // Tracks 1..n: one per picture layer, top row first.
+        val tracks = layers.filter { it.kind != LayerKind.AUDIO }.map { layer ->
             if (layer.kind == LayerKind.VIDEO) {
                 val (cw, ch) = clipSize(layer.uri!!)
                 // Fit the clip inside the frame (no bars), so a scale of 1.00 = fits the frame.
                 val s = min(w.toFloat() / cw, h.toFloat() / ch)
                 val fitW = even((cw * s).roundToInt()); val fitH = even((ch * s).roundToInt())
                 val item = EditedMediaItem.Builder(clipped(layer.uri, layer.sourceInMs, layer.durationMs))
+                    .setRemoveAudio(true) // a clip's sound is its own audio layer
                     .setEffects(Effects(listOf(), listOf(Presentation.createForWidthAndHeight(fitW, fitH, Presentation.LAYOUT_SCALE_TO_FIT))))
                     .build()
-                val seq = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO))
+                val seq = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
                     .apply { if (layer.startMs > 0) addGap(layer.startMs * 1000) }
                     .addItem(item)
                     .build()
@@ -158,6 +168,19 @@ object Exporter {
             }
         }
 
+        // Sound: one track per audio layer, after all the picture tracks (the compositor
+        // numbers its inputs by track position, so this keeps the picture numbering).
+        val sound = layers.filter { it.kind == LayerKind.AUDIO }.map { layer ->
+            val item = EditedMediaItem.Builder(clipped(layer.uri!!, layer.sourceInMs, layer.durationMs))
+                .setRemoveVideo(true)
+                .setEffects(Effects(listOf(VolumeProcessor(layer)), listOf()))
+                .build()
+            EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+                .apply { if (layer.startMs > 0) addGap(layer.startMs * 1000) }
+                .addItem(item)
+                .build()
+        }
+
         val settings = object : VideoCompositorSettings {
             override fun getOutputSize(inputSizes: List<Size>) = Size(w, h)
             override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings {
@@ -167,7 +190,7 @@ object Exporter {
             }
         }
 
-        return Composition.Builder(listOf(timing) + tracks.map { it.sequence })
+        return Composition.Builder(listOf(timing) + tracks.map { it.sequence } + sound)
             .setVideoCompositorSettings(settings)
             .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
             .build()
@@ -195,6 +218,43 @@ object Exporter {
     }
 
     private fun even(v: Int) = (v - v % 2).coerceAtLeast(2)
+
+    /**
+     * Applies an audio layer's (keyframeable) volume, sample by sample. Time 0 is the start
+     * of the layer, so keyframes line up with what the timeline shows.
+     */
+    internal class VolumeProcessor(private val layer: Layer) : BaseAudioProcessor() {
+        private var frames = 0L
+
+        override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+            if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+            return inputAudioFormat
+        }
+
+        override fun queueInput(inputBuffer: ByteBuffer) {
+            val bytes = inputBuffer.remaining()
+            if (bytes == 0) return
+            val ch = inputAudioFormat.channelCount
+            val rate = inputAudioFormat.sampleRate
+            val n = bytes / (2 * ch)
+            val input = inputBuffer.order(ByteOrder.nativeOrder())
+            val out = replaceOutputBuffer(bytes)
+            var gain = 1f
+            for (f in 0 until n) {
+                if (f % 64 == 0) gain = layer.value(Prop.VOLUME, (frames + f) * 1000 / rate).coerceIn(0f, 1f)
+                repeat(ch) {
+                    val v = (input.getShort() * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    out.putShort(v.toShort())
+                }
+            }
+            frames += n
+            inputBuffer.position(inputBuffer.limit())
+            out.flip()
+        }
+
+        override fun onFlush() { frames = 0 }
+        override fun onReset() { frames = 0 }
+    }
 
     private fun clipped(uri: Uri, startMs: Long, lengthMs: Long) = MediaItem.Builder()
         .setUri(uri)

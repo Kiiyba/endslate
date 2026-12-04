@@ -1,8 +1,11 @@
 package com.kiiyba.editor
 
 import android.content.Context
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -10,17 +13,21 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
-enum class LayerKind { VIDEO, TEXT }
+enum class LayerKind { VIDEO, TEXT, AUDIO }
 
 /**
  * One row in the timeline. Everything is a layer, AE-style.
  *
  * Time: [startMs] is where the layer begins on the timeline, [durationMs] how long it lasts.
- * Video layers also remember which part of the source file they show ([sourceInMs]),
+ * Video/audio layers also remember which part of the source file they use ([sourceInMs]),
  * which is how trimming works without ever touching the original file.
  *
  * Space: positions and sizes are fractions of the frame (0..1), so the same numbers
  * work in the small preview and the full-resolution export.
+ *
+ * Audio: a clip's sound is its own AUDIO layer linked to the clip by [parentId]
+ * ("attached audio"). It's shown as a row under the clip when the clip's [audioOpen] is on.
+ * Music and other imported sound are AUDIO layers with no parent: rows of their own.
  */
 data class Layer(
     val id: Long,
@@ -29,18 +36,44 @@ data class Layer(
     val startMs: Long,
     val durationMs: Long,
     val visible: Boolean = true,
-    // video
+    // video / audio
     val uri: Uri? = null,
     val sourceInMs: Long = 0,
     val sourceDurationMs: Long = 0,
     // text
     val text: String = "",
-    // everything animatable: position, scale, rotation, opacity, text size… (see Animation.kt)
+    // everything animatable: position, scale, rotation, opacity, text size, volume… (see Animation.kt)
     val tracks: Map<Prop, Track> = emptyMap(),
+    // audio linking
+    val parentId: Long? = null,     // AUDIO: the clip this sound belongs to
+    val audioOpen: Boolean = false, // VIDEO: show its attached audio row
 ) {
     val endMs: Long get() = startMs + durationMs
     fun activeAt(t: Long) = visible && t >= startMs && t < endMs
+    val isAttachedAudio: Boolean get() = kind == LayerKind.AUDIO && parentId != null
 }
+
+enum class MediaKind { VIDEO, AUDIO }
+
+/**
+ * A file in the project's media pool. In/out marks are the part to use when it's
+ * inserted or overwritten into the timeline.
+ */
+data class MediaRef(
+    val id: Long,
+    val uri: Uri,
+    val kind: MediaKind,
+    val name: String,
+    val durationMs: Long,
+    val width: Int = 0,
+    val height: Int = 0,
+    val fps: Float = 30f,
+    val hasAudio: Boolean = true,
+    val inMs: Long = 0,
+    val outMs: Long = durationMs,
+)
+
+enum class EditMode { INSERT, OVERWRITE, ADD, APPEND }
 
 /** A frozen copy of the whole edit. Used for undo history and for saving to disk. */
 data class Project(
@@ -52,10 +85,12 @@ data class Project(
     val clipCount: Int = 0,
     val textCount: Int = 0,
     val fps: Float = 30f,
+    val media: List<MediaRef> = emptyList(),
 )
 
 /**
  * The live, editable edit. Layer list order = row order: index 0 is the top row (in front).
+ * Attached audio layers are kept at the end of the list; their rows are drawn under their clip.
  *
  * Undo works by snapshots: after each change settles, [commit] stores a frozen [Project].
  * Undo/redo just move along that list and copy a snapshot back in. Because layers are
@@ -63,6 +98,8 @@ data class Project(
  */
 class EditorState(initial: Project = Project()) {
     val layers = mutableStateListOf<Layer>()
+    val media = mutableStateListOf<MediaRef>()
+
     // ---------- selection ----------
     // Normal mode: tapping a layer selects just that one.
     // Select mode (entered by touch-and-hold): taps add/remove layers; nothing else deselects.
@@ -103,6 +140,7 @@ class EditorState(initial: Project = Project()) {
     fun clearSelection() {
         selection.clear(); primary = null; selectMode = false
     }
+
     var canvasW by mutableIntStateOf(1080)
     var canvasH by mutableIntStateOf(1920)
     /** Project frame rate: set from the first clip, changeable in the export panel. */
@@ -128,10 +166,11 @@ class EditorState(initial: Project = Project()) {
     /** True if there are edits not yet recorded as an undo step. */
     val hasPendingChanges: Boolean get() = history[index] != snapshot()
 
-    fun snapshot() = Project(layers.toList(), canvasW, canvasH, hasCanvas, nextId, clipCount, textCount, fps)
+    fun snapshot() = Project(layers.toList(), canvasW, canvasH, hasCanvas, nextId, clipCount, textCount, fps, media.toList())
 
     private fun restore(p: Project) {
         layers.clear(); layers.addAll(p.layers)
+        media.clear(); media.addAll(p.media)
         canvasW = p.canvasW; canvasH = p.canvasH; hasCanvas = p.hasCanvas
         nextId = maxOf(nextId, p.nextId); clipCount = p.clipCount; textCount = p.textCount; fps = p.fps
         selection.removeAll { id -> layers.none { it.id == id } }
@@ -176,31 +215,146 @@ class EditorState(initial: Project = Project()) {
         commit()
     }
 
-    // ---------- editing ----------
+    // ---------- reading ----------
     val totalMs: Long get() = layers.filter { it.visible }.maxOfOrNull { it.endMs } ?: 0L
     val selected: Layer? get() = layers.firstOrNull { it.id == selectedId }
 
     fun find(id: Long) = layers.firstOrNull { it.id == id }
+    fun children(videoId: Long) = layers.filter { it.parentId == videoId }
+
+    /** Rows as drawn in the timeline: each top-level layer, with its audio under it when open. */
+    fun rows(): List<Layer> = buildList {
+        for (l in layers) {
+            if (l.parentId != null) continue
+            add(l)
+            if (l.kind == LayerKind.VIDEO && l.audioOpen) addAll(children(l.id))
+        }
+    }
+
+    /** [ids] plus the attached audio of any clips among them (so the sound moves with the picture). */
+    fun withLinked(ids: Collection<Long>): Set<Long> =
+        ids.toSet() + layers.filter { it.parentId != null && it.parentId in ids }.map { it.id }
 
     fun update(id: Long, f: (Layer) -> Layer) {
         val i = layers.indexOfFirst { it.id == id }
         if (i >= 0) layers[i] = f(layers[i])
     }
 
-    fun addClip(info: ClipInfo) {
-        if (!hasCanvas) { // first clip decides the frame size and frame rate
-            canvasW = info.width.even(); canvasH = info.height.even(); fps = info.fps; hasCanvas = true
-        }
-        val start = snapToFrame(layers.filter { it.kind == LayerKind.VIDEO }.maxOfOrNull { it.endMs } ?: 0L, fps)
-        val l = Layer(
-            id = nextId++, kind = LayerKind.VIDEO, name = "Clip ${++clipCount}",
-            startMs = start,
-            // whole frames only, so the clip's end lands on a frame too
-            durationMs = frameToMs((info.durationMs * fps / 1000.0).toLong(), fps).coerceAtMost(info.durationMs),
-            uri = info.uri, sourceDurationMs = info.durationMs,
+    // ---------- media pool ----------
+
+    /** Add a file to the pool (once per file). Returns its pool entry. */
+    fun addToPool(info: ClipInfo, commitAfter: Boolean = true): MediaRef {
+        media.firstOrNull { it.uri == info.uri }?.let { return it }
+        val ref = MediaRef(
+            id = nextId++, uri = info.uri, kind = info.kind, name = info.name, durationMs = info.durationMs,
+            width = info.width, height = info.height, fps = info.fps, hasAudio = info.hasAudio,
         )
-        layers.add(0, l)
+        media.add(ref)
+        if (commitAfter) commit()
+        return ref
+    }
+
+    fun setMarks(mediaId: Long, inMs: Long, outMs: Long) {
+        val i = media.indexOfFirst { it.id == mediaId }
+        if (i < 0) return
+        val m = media[i]
+        val a = inMs.coerceIn(0, m.durationMs)
+        val b = outMs.coerceIn(0, m.durationMs)
+        media[i] = m.copy(inMs = minOf(a, b), outMs = maxOf(a, b).coerceAtLeast(minOf(a, b) + 100).coerceAtMost(m.durationMs))
         commit()
+    }
+
+    fun removeFromPool(mediaId: Long) {
+        media.removeAll { it.id == mediaId }
+        commit()
+    }
+
+    /** Old entry point (and tests): pool the clip and add it after the last clip. */
+    fun addClip(info: ClipInfo) {
+        val ref = addToPool(info, commitAfter = false)
+        place(ref.id, 0, EditMode.APPEND)
+    }
+
+    /**
+     * Put a pool item (its in→out part) into the timeline at [atMs].
+     *  - INSERT: everything from [atMs] on moves later by the clip's length; layers that
+     *    cross [atMs] are cut there first. The clip goes in on top.
+     *  - OVERWRITE: the clip replaces that stretch of time on the target layer (the selected
+     *    clip, or else the top clip under the playhead), taking its row.
+     *  - ADD: dropped at [atMs] on a new top row; nothing else in the timeline changes.
+     *  - APPEND: after the last clip, on top.
+     * Returns the new layer's id.
+     */
+    fun place(mediaId: Long, atMs: Long, mode: EditMode): Long? {
+        val m = media.firstOrNull { it.id == mediaId } ?: return null
+        if (m.kind == MediaKind.VIDEO && !hasCanvas) { // first clip decides frame size and frame rate
+            canvasW = m.width.even(); canvasH = m.height.even(); fps = m.fps; hasCanvas = true
+        }
+        // whole frames only, so the clip's end lands on a frame too
+        val len = frameToMs(((m.outMs - m.inMs) * fps / 1000.0).toLong(), fps).coerceIn(100, m.outMs - m.inMs)
+        var at = snapToFrame(atMs.coerceAtLeast(0), fps)
+        var rowIndex = 0
+
+        when (mode) {
+            EditMode.ADD -> Unit // just place it
+            EditMode.APPEND -> {
+                at = snapToFrame(layers.filter { it.parentId == null && it.kind == m.kind.layerKind }.maxOfOrNull { it.endMs } ?: 0L, fps)
+            }
+            EditMode.INSERT -> {
+                for (l in layers.toList()) if (l.startMs < at && l.endMs > at) splitRaw(l.id, at)
+                val ids = layers.filter { it.startMs >= at }.map { it.id }
+                ids.forEach { id -> update(id) { it.copy(startMs = it.startMs + len) } }
+            }
+            EditMode.OVERWRITE -> {
+                val target = selected?.let { if (it.isAttachedAudio) find(it.parentId!!) else it }
+                    ?.takeIf { it.kind == m.kind.layerKind && it.parentId == null }
+                    ?: layers.firstOrNull { it.parentId == null && it.kind == m.kind.layerKind && it.activeAt(at) }
+                if (target != null) {
+                    rowIndex = layers.indexOfFirst { it.id == target.id }.coerceAtLeast(0)
+                    for (id in withLinked(listOf(target.id))) removeRange(id, at, at + len)
+                    // keep the row slot: re-find where the target's remains sit
+                    rowIndex = layers.indexOfFirst { it.id == target.id }.let { if (it < 0) rowIndex else it }
+                }
+            }
+        }
+
+        val name = m.name.ifBlank { if (m.kind == MediaKind.VIDEO) "Clip ${++clipCount}" else "Audio" }
+        val main = Layer(
+            id = nextId++, kind = m.kind.layerKind, name = name, startMs = at, durationMs = len,
+            uri = m.uri, sourceInMs = m.inMs, sourceDurationMs = m.durationMs,
+        )
+        if (m.kind == MediaKind.VIDEO) {
+            layers.add(rowIndex.coerceIn(0, topLevelEnd()), main)
+            if (m.hasAudio) {
+                layers.add(main.copy(id = nextId++, kind = LayerKind.AUDIO, name = "$name audio", parentId = main.id))
+            }
+        } else {
+            layers.add(topLevelEnd(), main) // music goes to the bottom row
+        }
+        selectedId = main.id
+        commit()
+        return main.id
+    }
+
+    private val MediaKind.layerKind get() = if (this == MediaKind.VIDEO) LayerKind.VIDEO else LayerKind.AUDIO
+    private fun topLevelEnd() = layers.indexOfFirst { it.parentId != null }.let { if (it < 0) layers.size else it }
+
+    /** Remove the part of a layer between [a] and [b] (timeline time). */
+    private fun removeRange(id: Long, a: Long, b: Long) {
+        val l = find(id) ?: return
+        when {
+            b <= l.startMs || a >= l.endMs -> Unit
+            a <= l.startMs && b >= l.endMs -> layers.removeAll { it.id == id }
+            a > l.startMs && b < l.endMs -> { // hole in the middle: keep both ends
+                splitRaw(id, b) ?: return
+                update(id) { it.copy(durationMs = a - it.startMs) }
+            }
+            a <= l.startMs -> { // cut the front off
+                val cut = b - l.startMs
+                update(id) { it.copy(startMs = b, durationMs = it.durationMs - cut, sourceInMs = it.sourceInMs + cut).shiftKeys(-cut) }
+            }
+            else -> update(id) { it.copy(durationMs = a - it.startMs) } // cut the end off
+        }
     }
 
     fun addText(atMs: Long): Long {
@@ -214,12 +368,14 @@ class EditorState(initial: Project = Project()) {
         return l.id
     }
 
-    /** Cut the selected layer at [t]. The second half becomes a new layer just above, like AE. */
-    fun split(id: Long, t: Long, commitAfter: Boolean = true): Boolean {
+    // ---------- cutting ----------
+
+    /** Cut one layer at [t], nothing else. The right half goes just above it. Returns its id. */
+    private fun splitRaw(id: Long, t: Long): Long? {
         val i = layers.indexOfFirst { it.id == id }
-        if (i < 0) return false
+        if (i < 0) return null
         val l = layers[i]
-        if (t <= l.startMs + 50 || t >= l.endMs - 50) return false
+        if (t <= l.startMs || t >= l.endMs) return null
         val cut = t - l.startMs
         layers[i] = l.copy(durationMs = cut)
         // Both halves keep the full set of keyframes, shifted so the motion is unchanged.
@@ -228,7 +384,26 @@ class EditorState(initial: Project = Project()) {
             sourceInMs = l.sourceInMs + cut,
         ).shiftKeys(-cut)
         layers.add(i, right)
-        if (commitAfter) { selectedId = right.id; commit() } else primary = right.id
+        // A clip's sound after the cut now belongs to the right half.
+        if (l.kind == LayerKind.VIDEO) {
+            layers.toList().forEach { c ->
+                if (c.parentId == l.id && c.startMs >= t) update(c.id) { it.copy(parentId = right.id) }
+            }
+        }
+        return right.id
+    }
+
+    /** Cut a layer at [t]. A clip's attached audio is cut at the same point. */
+    fun split(id: Long, t: Long, commitAfter: Boolean = true): Boolean {
+        val l = find(id) ?: return false
+        if (t <= l.startMs + 50 || t >= l.endMs - 50) return false
+        val kids = if (l.kind == LayerKind.VIDEO) children(id) else emptyList()
+        val right = splitRaw(id, t) ?: return false
+        for (k in kids) {
+            val kr = splitRaw(k.id, t) ?: continue
+            update(kr) { it.copy(parentId = right) }
+        }
+        if (commitAfter) { selectedId = right; commit() } else primary = right
         return true
     }
 
@@ -238,11 +413,16 @@ class EditorState(initial: Project = Project()) {
         commit()
     }
 
+    /** Copy a layer (just above the original); a clip's attached audio is copied with it. */
     private fun duplicateOne(id: Long): Long? {
         val i = layers.indexOfFirst { it.id == id }
         if (i < 0) return null
-        val copy = layers[i].copy(id = nextId++, name = layers[i].name + " copy")
+        val src = layers[i]
+        val copy = src.copy(id = nextId++, name = src.name + " copy")
         layers.add(i, copy)
+        if (src.kind == LayerKind.VIDEO) {
+            children(id).forEach { c -> layers.add(c.copy(id = nextId++, parentId = copy.id)) }
+        }
         return copy.id
     }
 
@@ -269,9 +449,10 @@ class EditorState(initial: Project = Project()) {
         commit()
     }
 
+    /** Delete every selected layer (a clip takes its attached audio with it). */
     fun deleteSelected() {
         val ids = selection.toSet()
-        layers.removeAll { it.id in ids }
+        layers.removeAll { it.id in ids || it.parentId in ids }
         clearSelection()
         commit()
     }
@@ -283,7 +464,7 @@ class EditorState(initial: Project = Project()) {
     }
 
     fun delete(id: Long) {
-        layers.removeAll { it.id == id }
+        layers.removeAll { it.id == id || it.parentId == id }
         if (id in selection) toggleSelect(id)
         commit()
     }
@@ -307,19 +488,37 @@ class EditorState(initial: Project = Project()) {
         commit()
     }
 
-    /** Move a row up (-1) or down (+1). Committed when the drag ends (auto-commit). */
+    /** Show/hide a clip's audio row. */
+    fun toggleAudioOpen(id: Long) {
+        update(id) { it.copy(audioOpen = !it.audioOpen) }
+        commit()
+    }
+
+    /** Move a row up (-1) or down (+1) among the top-level rows. Committed when the drag ends. */
     fun moveRow(id: Long, delta: Int) {
-        val i = layers.indexOfFirst { it.id == id }
+        val top = layers.filter { it.parentId == null }
+        val i = top.indexOfFirst { it.id == id }
         val j = i + delta
-        if (i < 0 || j !in layers.indices) return
-        val l = layers.removeAt(i)
-        layers.add(j, l)
+        if (i < 0 || j !in top.indices) return
+        val a = layers.indexOfFirst { it.id == top[i].id }
+        val b = layers.indexOfFirst { it.id == top[j].id }
+        val la = layers[a]; layers[a] = layers[b]; layers[b] = la
     }
 }
 
 private fun Int.even() = this - (this % 2)
 
-data class ClipInfo(val uri: Uri, val width: Int, val height: Int, val durationMs: Long, val fps: Float = 30f)
+/** What we learn about a file when it's imported. */
+data class ClipInfo(
+    val uri: Uri,
+    val width: Int,
+    val height: Int,
+    val durationMs: Long,
+    val fps: Float = 30f,
+    val hasAudio: Boolean = false,
+    val kind: MediaKind = MediaKind.VIDEO,
+    val name: String = "",
+)
 
 fun readClipInfo(context: Context, uri: Uri): ClipInfo {
     val r = MediaMetadataRetriever()
@@ -329,41 +528,39 @@ fun readClipInfo(context: Context, uri: Uri): ClipInfo {
         val h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 1920
         val rot = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
         val dur = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        val audio = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"
         val fps = readFrameRate(context, uri)
-        return if (rot == 90 || rot == 270) ClipInfo(uri, h, w, dur, fps) else ClipInfo(uri, w, h, dur, fps)
+        val name = displayName(context, uri)
+        return if (rot == 90 || rot == 270) ClipInfo(uri, h, w, dur, fps, audio, MediaKind.VIDEO, name)
+        else ClipInfo(uri, w, h, dur, fps, audio, MediaKind.VIDEO, name)
     } finally {
         r.release()
     }
 }
 
-/**
- * A stretch of the final video where one thing is on screen: a specific video layer
- * (the highest visible one at that moment), or nothing (a gap → black).
- *
- * Why: the phone's video decoder plays one clip at a time, so we flatten the stacked
- * rows into a single run of segments. Both preview and export use this same list.
- */
-data class Segment(val startMs: Long, val endMs: Long, val layer: Layer?, val sourceStartMs: Long) {
-    val lengthMs get() = endMs - startMs
-}
-
-fun buildSegments(layers: List<Layer>): List<Segment> {
-    val total = layers.filter { it.visible }.maxOfOrNull { it.endMs } ?: 0L
-    if (total <= 0) return emptyList()
-    val videos = layers.filter { it.kind == LayerKind.VIDEO && it.visible }
-    val cuts = sortedSetOf(0L, total)
-    videos.forEach { cuts += it.startMs.coerceIn(0, total); cuts += it.endMs.coerceIn(0, total) }
-
-    val out = mutableListOf<Segment>()
-    for ((a, b) in cuts.zipWithNext()) {
-        if (b <= a) continue
-        val top = videos.firstOrNull { it.startMs <= a && it.endMs >= b } // first = highest row
-        val src = top?.let { it.sourceInMs + (a - it.startMs) } ?: 0L
-        val last = out.lastOrNull()
-        val continues = last != null && last.layer?.id == top?.id &&
-            (top == null || last.sourceStartMs + last.lengthMs == src)
-        if (continues) out[out.lastIndex] = last!!.copy(endMs = b)
-        else out += Segment(a, b, top, src)
+fun readAudioInfo(context: Context, uri: Uri): ClipInfo {
+    val ex = MediaExtractor()
+    var dur = 0L
+    try {
+        ex.setDataSource(context, uri, null)
+        (0 until ex.trackCount).map { ex.getTrackFormat(it) }
+            .firstOrNull { it.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
+            ?.let { if (it.containsKey(MediaFormat.KEY_DURATION)) dur = it.getLong(MediaFormat.KEY_DURATION) / 1000 }
+    } finally {
+        ex.release()
     }
-    return out
+    if (dur <= 0) runCatching {
+        val r = MediaMetadataRetriever()
+        r.setDataSource(context, uri)
+        dur = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        r.release()
+    }
+    return ClipInfo(uri, 0, 0, dur, 30f, true, MediaKind.AUDIO, displayName(context, uri))
 }
+
+/** The file's name as the phone shows it, without the extension. */
+fun displayName(context: Context, uri: Uri): String = runCatching {
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+        if (c.moveToFirst()) c.getString(0) else null
+    }
+}.getOrNull()?.substringBeforeLast('.')?.take(40) ?: ""

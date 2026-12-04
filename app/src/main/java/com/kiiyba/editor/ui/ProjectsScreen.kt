@@ -291,7 +291,7 @@ private object Thumbs {
 }
 
 @Composable
-private fun rememberThumbnail(uri: Uri?, atMs: Long): ImageBitmap? {
+internal fun rememberThumbnail(uri: Uri?, atMs: Long): ImageBitmap? {
     val context = LocalContext.current
     val image by produceState<ImageBitmap?>(null, uri, atMs) {
         value = uri?.let { withContext(Dispatchers.IO) { Thumbs.load(context, it, atMs) } }

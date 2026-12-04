@@ -26,7 +26,7 @@ data class ProjectMeta(
  * and why deleting a clip from your gallery would leave a gap.
  */
 object ProjectStore {
-    private const val VERSION = 1
+    private const val VERSION = 2 // 2: audio layers + media pool
 
     private fun dir(context: Context) = File(context.filesDir, "projects").apply { mkdirs() }
     private fun file(context: Context, id: String) = File(dir(context), "$id.json")
@@ -143,6 +143,15 @@ object ProjectStore {
         put("canvasW", p.canvasW); put("canvasH", p.canvasH); put("hasCanvas", p.hasCanvas)
         put("nextId", p.nextId); put("clipCount", p.clipCount); put("textCount", p.textCount)
         put("fps", p.fps.toDouble())
+        put("media", JSONArray().apply {
+            p.media.forEach { m ->
+                put(JSONObject().apply {
+                    put("id", m.id); put("uri", m.uri.toString()); put("kind", m.kind.name); put("name", m.name)
+                    put("duration", m.durationMs); put("w", m.width); put("h", m.height); put("fps", m.fps.toDouble())
+                    put("hasAudio", m.hasAudio); put("in", m.inMs); put("out", m.outMs)
+                })
+            }
+        })
         put("layers", JSONArray().apply {
             p.layers.forEach { l ->
                 put(JSONObject().apply {
@@ -151,6 +160,8 @@ object ProjectStore {
                     l.uri?.let { put("uri", it.toString()) }
                     put("sourceIn", l.sourceInMs); put("sourceDuration", l.sourceDurationMs)
                     put("text", l.text)
+                    l.parentId?.let { put("parent", it) }
+                    if (l.audioOpen) put("audioOpen", true)
                     put("tracks", JSONObject().apply {
                         l.tracks.forEach { (prop, tr) ->
                             put(prop.key, JSONObject().apply {
@@ -206,17 +217,46 @@ object ProjectStore {
                 sourceDurationMs = l.optLong("sourceDuration", 0),
                 text = l.optString("text", ""),
                 tracks = readTracks(l),
+                parentId = if (l.has("parent")) l.getLong("parent") else null,
+                audioOpen = l.optBoolean("audioOpen", false),
             )
         }
+        var nextId = o.optLong("nextId", (layers.maxOfOrNull { it.id } ?: 0) + 1)
+        var allLayers = layers
+        val media: List<MediaRef>
+        val mediaArr = o.optJSONArray("media")
+        if (mediaArr != null) {
+            media = (0 until mediaArr.length()).map { i ->
+                val m = mediaArr.getJSONObject(i)
+                MediaRef(
+                    id = m.getLong("id"), uri = Uri.parse(m.getString("uri")),
+                    kind = MediaKind.valueOf(m.getString("kind")), name = m.optString("name"),
+                    durationMs = m.getLong("duration"), width = m.optInt("w"), height = m.optInt("h"),
+                    fps = m.optDouble("fps", 30.0).toFloat(), hasAudio = m.optBoolean("hasAudio", true),
+                    inMs = m.optLong("in", 0), outMs = m.optLong("out", m.getLong("duration")),
+                )
+            }
+        } else {
+            // Before audio layers: clips played their own sound. Give each clip its attached
+            // audio layer, and fill the media pool from the clips used.
+            val extra = layers.filter { it.kind == LayerKind.VIDEO && it.uri != null }.map { v ->
+                v.copy(id = nextId++, kind = LayerKind.AUDIO, name = v.name + " audio", parentId = v.id, tracks = emptyMap())
+            }
+            allLayers = layers + extra
+            media = layers.filter { it.kind == LayerKind.VIDEO && it.uri != null }.distinctBy { it.uri }.map { v ->
+                MediaRef(id = nextId++, uri = v.uri!!, kind = MediaKind.VIDEO, name = v.name, durationMs = v.sourceDurationMs)
+            }
+        }
         return Project(
-            layers = layers,
+            layers = allLayers,
             canvasW = o.optInt("canvasW", 1080),
             canvasH = o.optInt("canvasH", 1920),
             hasCanvas = o.optBoolean("hasCanvas", layers.isNotEmpty()),
-            nextId = o.optLong("nextId", (layers.maxOfOrNull { it.id } ?: 0) + 1),
+            nextId = nextId,
             clipCount = o.optInt("clipCount", 0),
             textCount = o.optInt("textCount", 0),
             fps = o.optDouble("fps", 30.0).toFloat(),
+            media = media,
         )
     }
 }

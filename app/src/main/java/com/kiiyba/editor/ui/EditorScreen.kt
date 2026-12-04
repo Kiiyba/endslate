@@ -93,7 +93,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class Panel { LAYER, EXPORT }
+private enum class Panel { LAYER, EXPORT, POOL }
 
 /**
  * Opens one saved project in the editor. Every committed change is written straight back,
@@ -210,20 +210,6 @@ fun EditorScreen(
         }
     }
 
-    val picker = rememberLauncherForActivityResult(PickMultipleVisualMedia(20)) { uris ->
-        if (uris.isNotEmpty()) scope.launch {
-            for (uri in uris) {
-                // Ask to keep access to this clip after the app restarts (needed for saved projects).
-                runCatching {
-                    context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                val info = runCatching { withContext(Dispatchers.IO) { readClipInfo(context, uri) } }.getOrNull()
-                if (info == null || info.durationMs <= 0) {
-                    Toast.makeText(context, "Couldn't read a clip", Toast.LENGTH_SHORT).show()
-                } else state.addClip(info)
-            }
-        }
-    }
 
     fun openPanel(p: Panel) {
         panel = if (panel == p) null else p
@@ -246,10 +232,8 @@ fun EditorScreen(
                 ) {
                     RailButton(Glyph.GRID) { engine.pause(); onOpenProjects() }
                     ToolbarDivider()
-                    RailButton(Glyph.ADD_VIDEO) {
-                        panel = null
-                        picker.launch(PickVisualMediaRequest(PickVisualMedia.VideoOnly))
-                    }
+                    // Media pool: import video/audio, view, set in/out, insert/overwrite.
+                    RailButton(Glyph.MEDIA, active = panel == Panel.POOL) { engine.pause(); openPanel(Panel.POOL) }
                     RailButton(Glyph.ADD_TEXT) {
                         engine.pause()
                         state.addText(engine.playhead)
@@ -321,7 +305,7 @@ fun EditorScreen(
                 val shape = RoundedCornerShape(16.dp)
                 Box(
                     Modifier
-                        .width(320.dp)
+                        .then(if ((panel ?: lastPanel) == Panel.POOL) Modifier.fillMaxWidth().padding(end = 8.dp) else Modifier.width(320.dp))
                         .fillMaxHeight()
                         .clip(shape)
                         .background(Palette.Surface.copy(alpha = 0.97f))
@@ -330,6 +314,7 @@ fun EditorScreen(
                 ) {
                     when (panel ?: lastPanel) {
                         Panel.LAYER -> LayerPanel(state, engine, onClose = { panel = null })
+                        Panel.POOL -> MediaPoolPanel(state, engine, onClose = { panel = null })
                         Panel.EXPORT -> ExportPanel(
                             state, engine.totalMs, exportProgress, exportStage,
                             onClose = { panel = null },
@@ -466,14 +451,20 @@ private fun LayerPanel(state: EditorState, engine: PreviewEngine, onClose: () ->
             row(Prop.TEXT_SIZE, 0.02f..0.3f)
         }
 
-        Spacer(Modifier.height(6.dp))
-        Label("Transform")
-        Spacer(Modifier.height(4.dp))
-        row(Prop.X, 0f..1f) // centre stays inside the frame (the export compositor requires it)
-        row(Prop.Y, 0f..1f)
-        row(Prop.SCALE, 0f..4f)
-        row(Prop.ROTATION, -180f..180f)
-        row(Prop.OPACITY, 0f..1f)
+        if (layer.kind == LayerKind.AUDIO) {
+            Label("Sound")
+            Spacer(Modifier.height(4.dp))
+            row(Prop.VOLUME, 0f..1f) // keyframe it for fades and ducking
+        } else {
+            Spacer(Modifier.height(6.dp))
+            Label("Transform")
+            Spacer(Modifier.height(4.dp))
+            row(Prop.X, 0f..1f) // centre stays inside the frame (the export compositor requires it)
+            row(Prop.Y, 0f..1f)
+            row(Prop.SCALE, 0f..4f)
+            row(Prop.ROTATION, -180f..180f)
+            row(Prop.OPACITY, 0f..1f)
+        }
 
         Spacer(Modifier.height(12.dp))
         TimingRow(layer)

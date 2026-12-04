@@ -16,6 +16,7 @@ enum class Prop(val key: String, val default: Float, val label: String) {
     ROTATION("rotation", 0f, "Rotation"), // degrees, clockwise
     OPACITY("opacity", 1f, "Opacity"),
     TEXT_SIZE("size", 0.08f, "Text size"), // fraction of frame width
+    VOLUME("volume", 1f, "Volume"),        // 1 = as recorded, 0 = silent
 }
 
 /** How the value travels from this keyframe to the next. */

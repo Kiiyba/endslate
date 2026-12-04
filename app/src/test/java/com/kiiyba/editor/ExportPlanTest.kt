@@ -45,7 +45,7 @@ class ExportPlanTest {
         assertEquals(4, c.sequences.size) // timing track + 3 layers
         assertEquals(setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO), c.sequences[0].trackTypes)
         assertEquals(setOf(C.TRACK_TYPE_VIDEO), c.sequences[1].trackTypes)          // text: picture only
-        assertEquals(setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO), c.sequences[2].trackTypes)
+        assertEquals(setOf(C.TRACK_TYPE_VIDEO), c.sequences[2].trackTypes)          // clip: its sound is an audio layer
     }
 
     @Test

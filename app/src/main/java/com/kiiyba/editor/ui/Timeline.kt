@@ -68,6 +68,8 @@ import com.kiiyba.editor.Layer
 import com.kiiyba.editor.LayerKind
 import com.kiiyba.editor.PreviewEngine
 import com.kiiyba.editor.keyTimes
+import com.kiiyba.editor.Waveforms
+import com.kiiyba.editor.peakAt
 import com.kiiyba.editor.snapToFrame
 import com.kiiyba.editor.formatTimecode
 import com.kiiyba.editor.shiftKeys
@@ -130,7 +132,8 @@ fun Timeline(
         val fit = trackW / (total * 1.12f)
         val px = zoom ?: fit
         val maxScrollX = max(0f, total * px - trackW * 0.6f)
-        val maxScrollY = max(0f, (state.layers.size + 1) * rowHpx - areaH)
+        val rows = state.rows() // top-level layers, each with its audio row under it when open
+        val maxScrollY = max(0f, (rows.size + 1) * rowHpx - areaH)
         if (scrollX > maxScrollX) scrollX = maxScrollX
         if (scrollY > maxScrollY) scrollY = maxScrollY
 
@@ -259,7 +262,7 @@ fun Timeline(
                     )
                 }
 
-                state.layers.forEachIndexed { index, layer ->
+                rows.forEachIndexed { index, layer ->
                     key(layer.id) {
                         val target = index * rowHpx
                         val animY by animateFloatAsState(
@@ -278,8 +281,16 @@ fun Timeline(
                             scrollX = scrollX,
                             modifier = Modifier.offset { IntOffset(0, (y - scrollY).roundToInt()) },
                             onSelect = { tapLayer(layer.id) },
+                            // Tapping a clip's name opens/closes its audio row.
+                            onLabelTap = {
+                                if (layer.kind == LayerKind.VIDEO && state.children(layer.id).isNotEmpty()) {
+                                    state.toggleAudioOpen(layer.id)
+                                } else tapLayer(layer.id)
+                            },
+                            hasAudio = layer.kind == LayerKind.VIDEO && state.children(layer.id).isNotEmpty(),
+                            trackWidth = trackW,
                             onToggleVisible = { state.toggleVisible(layer.id) },
-                            labelDrag = Modifier.pointerInput(layer.id) {
+                            labelDrag = if (layer.isAttachedAudio) Modifier else Modifier.pointerInput(layer.id) {
                                 detectVerticalDragGestures(
                                     onDragStart = {
                                         draggingRow = layer.id; dragRowOffset = 0f
@@ -291,8 +302,10 @@ fun Timeline(
                                 ) { change, dy ->
                                     change.consume()
                                     dragRowOffset += dy
-                                    val i = state.layers.indexOfFirst { it.id == layer.id }
-                                    if (dragRowOffset > rowHpx / 2 && i < state.layers.lastIndex) {
+                                    // reorder among top-level rows (a clip's audio row travels with it)
+                                    val top = state.layers.filter { it.parentId == null }
+                                    val i = top.indexOfFirst { it.id == layer.id }
+                                    if (dragRowOffset > rowHpx / 2 && i < top.lastIndex) {
                                         state.moveRow(layer.id, +1); dragRowOffset -= rowHpx
                                     } else if (dragRowOffset < -rowHpx / 2 && i > 0) {
                                         state.moveRow(layer.id, -1); dragRowOffset += rowHpx
@@ -307,7 +320,8 @@ fun Timeline(
                                     onDragStart = {
                                         // Dragging a selected layer moves every selected layer together.
                                         if (!state.isSelected(layer.id)) state.selectedId = layer.id
-                                        group = state.selection.mapNotNull { id -> state.find(id)?.let { id to it.startMs } }.toMap()
+                                        // ...and a clip's attached audio moves with it (dragging the audio alone moves just the audio)
+                                        group = state.withLinked(state.selection).mapNotNull { id -> state.find(id)?.let { id to it.startMs } }.toMap()
                                         origStart = state.find(layer.id)?.startMs ?: 0L
                                         acc = 0f
                                     },
@@ -397,6 +411,9 @@ private fun LayerRow(
     scrollX: Float,
     modifier: Modifier,
     onSelect: () -> Unit,
+    onLabelTap: () -> Unit,
+    hasAudio: Boolean,
+    trackWidth: Float,
     onLongPress: () -> Unit,
     onToggleVisible: () -> Unit,
     labelDrag: Modifier,
@@ -405,7 +422,11 @@ private fun LayerRow(
     rightHandle: Modifier,
 ) {
     val density = LocalDensity.current
-    val color = if (layer.kind == LayerKind.VIDEO) Palette.Video else Palette.Text
+    val color = when (layer.kind) {
+        LayerKind.VIDEO -> Palette.Video
+        LayerKind.TEXT -> Palette.Text
+        LayerKind.AUDIO -> Palette.Audio
+    }
     Row(modifier.height(RowH).fillMaxWidth()) {
         // ----- label -----
         Row(
@@ -413,10 +434,11 @@ private fun LayerRow(
                 .width(LabelW)
                 .fillMaxHeight()
                 .background(if (selected) Palette.SurfaceHi else Palette.Surface)
-                .pointerInput(layer.id) { detectTapGestures(onTap = { onSelect() }, onLongPress = { onLongPress() }) }
+                .pointerInput(layer.id) { detectTapGestures(onTap = { onLabelTap() }, onLongPress = { onLongPress() }) }
                 .then(labelDrag),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (layer.isAttachedAudio) Spacer(Modifier.width(14.dp)) // indent under its clip
             Box(Modifier.width(3.dp).fillMaxHeight().padding(vertical = 10.dp).background(color.copy(alpha = if (selected) 1f else 0.5f)))
             Box(
                 Modifier
@@ -430,11 +452,14 @@ private fun LayerRow(
                 )
             }
             Text(
-                layer.name,
+                if (layer.isAttachedAudio) "Audio" else layer.name,
                 color = if (selected) Palette.TextHi else Palette.TextLo,
                 fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(end = 8.dp),
+                modifier = Modifier.weight(1f).padding(end = 4.dp),
             )
+            if (hasAudio) { // chevron: tap the name to show/hide the clip's sound
+                Text(if (layer.audioOpen) "▾" else "▸", color = Palette.Audio, fontSize = 12.sp, modifier = Modifier.padding(end = 8.dp))
+            }
         }
         // ----- track -----
         Box(
@@ -459,6 +484,9 @@ private fun LayerRow(
                     .pointerInput(layer.id) { detectTapGestures(onTap = { onSelect() }, onLongPress = { onLongPress() }) }
                     .then(barDrag),
             ) {
+                if (layer.kind == LayerKind.AUDIO && layer.uri != null) {
+                    Waveform(layer, px, visibleFrom = -x, visibleTo = trackWidth - x)
+                }
                 Text(
                     if (layer.kind == LayerKind.TEXT) layer.text else layer.name,
                     color = Color.White.copy(alpha = 0.92f), fontSize = 12.sp,
@@ -553,4 +581,26 @@ internal fun DrawScope.drawRuler(px: Float, scrollX: Float, measurer: TextMeasur
 @Composable
 private fun PlayheadClock(state: EditorState, engine: PreviewEngine, modifier: Modifier) {
     Text(formatTimecode(engine.playhead, state.fps), color = Palette.Accent, fontSize = 13.sp, modifier = modifier)
+}
+
+/** The sound's shape, drawn only for the part of the bar that's on screen. */
+@Composable
+private fun Waveform(layer: Layer, px: Float, visibleFrom: Float, visibleTo: Float) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val uri = layer.uri!!
+    LaunchedEffect(uri) { Waveforms.request(context, uri, scope) }
+    val peaks = Waveforms.get(uri) ?: return
+    Canvas(Modifier.fillMaxSize()) {
+        val mid = size.height / 2
+        val step = 2.dp.toPx()
+        var x = visibleFrom.coerceAtLeast(0f)
+        val end = visibleTo.coerceAtMost(size.width)
+        while (x < end) {
+            val ms = layer.sourceInMs + (x / px).toLong()
+            val v = peaks.peakAt(ms) * (size.height * 0.42f)
+            drawLine(Color.White.copy(alpha = 0.55f), Offset(x, mid - v), Offset(x, mid + v), step * 0.6f)
+            x += step
+        }
+    }
 }

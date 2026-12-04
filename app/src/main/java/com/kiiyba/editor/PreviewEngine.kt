@@ -4,34 +4,37 @@ import android.content.Context
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.toMutableStateList
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import kotlin.math.abs
 
 /**
- * Plays a stack of layers with a small POOL of video players (one per clip on screen).
+ * Plays the edit with two small POOLS of players:
  *
- *  - Every visible video layer under the playhead gets its own player, so overlapping
- *    clips play at the same time and the preview stacks them in row order.
- *  - Clips about to start are loaded early into spare players, paused on their first
- *    frame, so a cut is instant.
- *  - The TIMELINE CLOCK is in charge (real time). Each player is kept in step with it
- *    and nudged back if it drifts. When playback starts or a clip had to be loaded from
- *    cold, the clock waits briefly for the pictures to be ready.
- *  - A player's picture is only shown once it has drawn a frame of its clip, so you
- *    never see a stale frame from a different clip.
+ *  - VIDEO players, one per clip on screen (stacked by the preview in row order). They're
+ *    silent: a clip's sound is its own audio layer now.
+ *  - AUDIO players, one per audio layer under the playhead (clip sound and music), mixed by
+ *    the phone, each at its layer's (keyframeable) volume.
+ *
+ * In both pools, layers about to start are loaded early and paused at their first frame, so
+ * cuts are instant. The TIMELINE CLOCK is in charge (real time): every player is kept in
+ * step with it and nudged back if it drifts. When playback starts, or something had to be
+ * loaded from cold, the clock waits briefly for it.
  */
 @UnstableApi
 class PreviewEngine(context: Context) {
     companion object {
         /** Phones can decode several videos at once; 4 keeps it smooth. */
         const val MAX_PLAYERS = 4
+        const val MAX_AUDIO = 6
         private const val LOOKAHEAD_MS = 1500L
 
         @androidx.compose.runtime.Composable
@@ -41,7 +44,127 @@ class PreviewEngine(context: Context) {
         }
     }
 
-    val players: List<ExoPlayer> = List(MAX_PLAYERS) { ExoPlayer.Builder(context).build() }
+    /** A set of players and which layer each one holds. */
+    inner class Pool(val count: Int, private val audioOnly: Boolean, context: Context) {
+        val size get() = count
+        val players: List<ExoPlayer> = List(count) {
+            ExoPlayer.Builder(context).build().apply {
+                if (audioOnly) { // don't decode pictures we won't show
+                    trackSelectionParameters = trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
+                } else {
+                    volume = 0f // sound comes from the audio layers
+                }
+            }
+        }
+        val slotLayerId = MutableList<Long?>(count) { null }.toMutableStateList()
+        val slotActive = MutableList(count) { false }.toMutableStateList()
+        val slotReady = MutableList(count) { false }.toMutableStateList()
+        private val loaded = arrayOfNulls<Key>(count)
+        private val lastCorrection = LongArray(count)
+        var layers: List<Layer> = emptyList()
+
+        init {
+            players.forEachIndexed { k, p ->
+                p.addListener(object : Player.Listener {
+                    override fun onRenderedFirstFrame() { slotReady[k] = true }
+                    override fun onPlaybackStateChanged(state: Int) {
+                        if (audioOnly && state == Player.STATE_READY) slotReady[k] = true
+                    }
+                })
+            }
+        }
+
+        fun forgetChanged() {
+            for (k in 0 until size) {
+                val l = layers.firstOrNull { it.id == slotLayerId[k] }
+                if (l == null || keyOf(l) != loaded[k]) { slotLayerId[k] = null; slotActive[k] = false }
+            }
+        }
+
+        /** Decide which layers need a player at [t], and line every player up with it. */
+        fun arrange(t: Long, seeking: Boolean) {
+            val active = layers.filter { t >= it.startMs && t < it.endMs }.take(size)
+            val upcoming = layers.filter { it.startMs > t && it.startMs - t <= LOOKAHEAD_MS }.sortedBy { it.startMs }
+            val wanted = (active + upcoming).distinctBy { it.id }.take(size)
+
+            val slotFor = mutableMapOf<Long, Int>()
+            for (k in 0 until size) {
+                val id = slotLayerId[k]
+                if (id != null && wanted.any { it.id == id }) slotFor[id] = k
+            }
+            val free = (0 until size).filter { k -> slotFor.values.none { it == k } }.toMutableList()
+            for (l in wanted) {
+                val isActive = l in active
+                val k = slotFor[l.id] ?: free.removeFirstOrNull()?.also { slotFor[l.id] = it } ?: continue
+                load(k, l, if (isActive) (t - l.startMs).coerceAtLeast(0) else 0L, playing && isActive, seeking)
+                slotActive[k] = isActive
+            }
+            for (k in free) { players[k].pause(); slotActive[k] = false }
+        }
+
+        private fun load(k: Int, l: Layer, offsetMs: Long, play: Boolean, forceSeek: Boolean) {
+            val p = players[k]
+            val key = keyOf(l)
+            if (loaded[k] != key) {
+                p.setMediaItem(
+                    MediaItem.Builder()
+                        .setUri(key.uri)
+                        .setClippingConfiguration(
+                            MediaItem.ClippingConfiguration.Builder()
+                                .setStartPositionMs(key.startMs)
+                                .setEndPositionMs(key.startMs + key.lengthMs)
+                                .build()
+                        ).build(),
+                    offsetMs,
+                )
+                p.prepare()
+                loaded[k] = key
+                slotReady[k] = false // video: hidden until it has drawn this clip
+            } else if (forceSeek && abs(p.currentPosition - offsetMs) > 60) {
+                p.seekTo(offsetMs)
+            }
+            slotLayerId[k] = l.id
+            if (audioOnly) p.volume = l.value(Prop.VOLUME, offsetMs).coerceIn(0f, 1f)
+            p.playWhenReady = play
+        }
+
+        fun isLoading() = (0 until size).any { slotActive[it] && players[it].playbackState == Player.STATE_BUFFERING }
+
+        /** Keep on-screen players in step with the clock (and audio at its keyframed volume). */
+        fun follow(t: Long) {
+            for (k in 0 until size) {
+                if (!slotActive[k]) continue
+                val l = layers.firstOrNull { it.id == slotLayerId[k] } ?: continue
+                val p = players[k]
+                if (!p.playWhenReady) p.playWhenReady = true
+                val expected = t - l.startMs
+                if (audioOnly) p.volume = l.value(Prop.VOLUME, expected).coerceIn(0f, 1f)
+                if (p.isPlaying) {
+                    val now = android.os.SystemClock.uptimeMillis()
+                    if (abs(p.currentPosition - expected) > 120 && now - lastCorrection[k] > 700) {
+                        lastCorrection[k] = now
+                        p.seekTo(expected.coerceAtLeast(0))
+                    }
+                }
+            }
+        }
+
+        fun pauseAll() = players.forEach { it.pause() }
+        fun release() = players.forEach { it.release() }
+    }
+
+    private data class Key(val uri: Uri, val startMs: Long, val lengthMs: Long)
+    private fun keyOf(l: Layer) = Key(l.uri!!, l.sourceInMs, l.durationMs)
+
+    val video = Pool(MAX_PLAYERS, audioOnly = false, context)
+    val audio = Pool(MAX_AUDIO, audioOnly = true, context)
+
+    // Kept for the preview: the video pool's state.
+    val players get() = video.players
+    val slotLayerId get() = video.slotLayerId
+    val slotActive get() = video.slotActive
+    val slotReady get() = video.slotReady
 
     /** Project frame rate; the playhead always sits on a frame of this rate. */
     var fps: Float = 30f
@@ -53,39 +176,22 @@ class PreviewEngine(context: Context) {
     var playhead by mutableLongStateOf(0L); private set
     var playing by mutableStateOf(false); private set
     var totalMs by mutableLongStateOf(0L); private set
-
-    /** Per player: which layer it holds, whether it's on screen now, and whether it has drawn it. */
-    val slotLayerId = mutableStateListOf<Long?>().apply { repeat(MAX_PLAYERS) { add(null) } }
-    val slotActive = mutableStateListOf<Boolean>().apply { repeat(MAX_PLAYERS) { add(false) } }
-    val slotReady = mutableStateListOf<Boolean>().apply { repeat(MAX_PLAYERS) { add(false) } }
-
-    private data class Key(val uri: Uri, val startMs: Long, val lengthMs: Long)
-    private val loaded = arrayOfNulls<Key>(MAX_PLAYERS)
-    private val lastCorrection = LongArray(MAX_PLAYERS)
-    private var videos: List<Layer> = emptyList() // visible video layers, top row first
     private var waitedMs = 0L
-
-    init {
-        players.forEachIndexed { k, p ->
-            p.addListener(object : Player.Listener {
-                override fun onRenderedFirstFrame() { slotReady[k] = true }
-            })
-        }
-    }
-
-    private fun keyOf(l: Layer) = Key(l.uri!!, l.sourceInMs, l.durationMs)
 
     /** Called whenever the edit changes. [layers] in row order (top first). */
     fun setLayers(layers: List<Layer>) {
-        videos = layers.filter { it.kind == LayerKind.VIDEO && it.visible && it.uri != null }
+        video.layers = layers.filter { it.kind == LayerKind.VIDEO && it.visible && it.uri != null }
+        audio.layers = layers.filter { it.kind == LayerKind.AUDIO && it.visible && it.uri != null }
         totalMs = layers.filter { it.visible }.maxOfOrNull { it.endMs } ?: 0L
         clock = clock.coerceIn(0.0, totalMs.toDouble())
-        // Any player whose layer changed/vanished is freed.
-        for (k in 0 until MAX_PLAYERS) {
-            val l = videos.firstOrNull { it.id == slotLayerId[k] }
-            if (l == null || keyOf(l) != loaded[k]) { slotLayerId[k] = null; slotActive[k] = false }
-        }
+        video.forgetChanged(); audio.forgetChanged()
         arrange(seeking = true)
+    }
+
+    private fun arrange(seeking: Boolean) {
+        val t = clock.toLong()
+        video.arrange(t, seeking)
+        audio.arrange(t, seeking)
     }
 
     fun seek(t: Long) {
@@ -105,61 +211,8 @@ class PreviewEngine(context: Context) {
 
     fun pause() {
         playing = false
-        players.forEach { it.pause() }
+        video.pauseAll(); audio.pauseAll()
         arrange(seeking = false)
-    }
-
-    /** Decide which layers need a player right now, and line every player up with the clock. */
-    private fun arrange(seeking: Boolean) {
-        val t = clock.toLong()
-        val active = videos.filter { t >= it.startMs && t < it.endMs }.take(MAX_PLAYERS)
-        val upcoming = videos.filter { it.startMs > t && it.startMs - t <= LOOKAHEAD_MS }.sortedBy { it.startMs }
-        val wanted = (active + upcoming).distinctBy { it.id }.take(MAX_PLAYERS)
-
-        // Keep players that already hold a wanted layer; free the rest for reuse.
-        val slotFor = mutableMapOf<Long, Int>()
-        for (k in 0 until MAX_PLAYERS) {
-            val id = slotLayerId[k]
-            if (id != null && wanted.any { it.id == id }) slotFor[id] = k
-        }
-        val free = (0 until MAX_PLAYERS).filter { k -> slotFor.values.none { it == k } }.toMutableList()
-
-        for (l in wanted) {
-            val isActive = l in active
-            val k = slotFor[l.id] ?: free.removeFirstOrNull()?.also { slotFor[l.id] = it } ?: continue
-            val offset = if (isActive) (t - l.startMs).coerceAtLeast(0) else 0L
-            load(k, l, offset, play = playing && isActive, forceSeek = seeking)
-            slotActive[k] = isActive
-        }
-        for (k in free) { // not needed now
-            players[k].pause()
-            slotActive[k] = false
-        }
-    }
-
-    private fun load(k: Int, l: Layer, offsetMs: Long, play: Boolean, forceSeek: Boolean) {
-        val p = players[k]
-        val key = keyOf(l)
-        if (loaded[k] != key) {
-            p.setMediaItem(
-                MediaItem.Builder()
-                    .setUri(key.uri)
-                    .setClippingConfiguration(
-                        MediaItem.ClippingConfiguration.Builder()
-                            .setStartPositionMs(key.startMs)
-                            .setEndPositionMs(key.startMs + key.lengthMs)
-                            .build()
-                    ).build(),
-                offsetMs,
-            )
-            p.prepare()
-            loaded[k] = key
-            slotReady[k] = false // hide until it has drawn this clip
-        } else if (forceSeek && abs(p.currentPosition - offsetMs) > 60) {
-            p.seekTo(offsetMs)
-        }
-        slotLayerId[k] = l.id
-        p.playWhenReady = play
     }
 
     /** Called once per screen frame. */
@@ -167,41 +220,24 @@ class PreviewEngine(context: Context) {
         if (!playing) return
         val dt = deltaMs.coerceIn(0, 100) // a stalled frame mustn't fling the clock forward
 
-        // Wait (briefly) for on-screen clips that are still loading, so they start in step.
-        val loading = (0 until MAX_PLAYERS).any { k ->
-            slotActive[k] && players[k].playbackState == Player.STATE_BUFFERING
-        }
-        if (loading && waitedMs < 600) { waitedMs += dt; return }
+        // Wait (briefly) for anything on screen/in the mix that's still loading.
+        if ((video.isLoading() || audio.isLoading()) && waitedMs < 600) { waitedMs += dt; return }
         waitedMs = 0
 
         val before = clock.toLong()
         clock += dt
         if (clock >= totalMs) { clock = 0.0; arrange(seeking = true); return } // loop
 
-        // Clips starting/ending since the last frame → reassign players.
+        // Something started, ended, or is coming up soon → reassign players.
         val t = clock.toLong()
-        val changed = videos.any {
+        val changed = (video.layers + audio.layers).any {
             it.startMs in (before + 1)..t || it.endMs in (before + 1)..t ||
-                (it.startMs - LOOKAHEAD_MS) in (before + 1)..t // coming up soon: preload it
+                (it.startMs - LOOKAHEAD_MS) in (before + 1)..t
         }
         if (changed) arrange(seeking = false)
-
-        // Keep each on-screen player in step with the clock.
-        for (k in 0 until MAX_PLAYERS) {
-            if (!slotActive[k]) continue
-            val l = videos.firstOrNull { it.id == slotLayerId[k] } ?: continue
-            val p = players[k]
-            if (!p.playWhenReady) p.playWhenReady = true
-            if (p.isPlaying) {
-                val expected = t - l.startMs
-                val now = android.os.SystemClock.uptimeMillis()
-                if (abs(p.currentPosition - expected) > 120 && now - lastCorrection[k] > 700) {
-                    lastCorrection[k] = now
-                    p.seekTo(expected.coerceAtLeast(0))
-                }
-            }
-        }
+        video.follow(t)
+        audio.follow(t)
     }
 
-    fun release() = players.forEach { it.release() }
+    fun release() { video.release(); audio.release() }
 }

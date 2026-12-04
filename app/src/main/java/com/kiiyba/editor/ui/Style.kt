@@ -28,9 +28,10 @@ object Palette {
     val Accent = Color(0xFF8EA6FF)
     val Video = Color(0xFF5876D6)
     val Text = Color(0xFFD7A143)
+    val Audio = Color(0xFF3FA98C)
 }
 
-enum class Glyph { PLAY, PAUSE, ADD_VIDEO, ADD_TEXT, SPLIT, LAYER, EXPORT, TRASH, DUPLICATE, EYE, EYE_OFF, CLOSE, UNDO, REDO, NEW, GRID, MORE }
+enum class Glyph { PLAY, PAUSE, ADD_VIDEO, ADD_TEXT, SPLIT, LAYER, EXPORT, TRASH, DUPLICATE, EYE, EYE_OFF, CLOSE, UNDO, REDO, NEW, GRID, MORE, MEDIA, MUSIC }
 
 /**
  * Hand-drawn line icons on a 24×24 grid. Drawing our own keeps the look consistent
@@ -107,6 +108,15 @@ fun GlyphIcon(g: Glyph, tint: Color = Palette.TextHi, size: Dp = 22.dp, modifier
             Glyph.GRID -> {
                 rrect(4f, 4f, 7f, 7f, 1.8f); rrect(13f, 4f, 7f, 7f, 1.8f)
                 rrect(4f, 13f, 7f, 7f, 1.8f); rrect(13f, 13f, 7f, 7f, 1.8f)
+            }
+            Glyph.MEDIA -> { // a stack of clips
+                rrect(3.5f, 7f, 14f, 12f, 2f)
+                path(7f to 4.5f, 18f to 4.5f, 20.5f to 4.5f, 20.5f to 15.5f)
+                path(10f to 10f, 14.5f to 13f, 10f to 16f, close = true)
+            }
+            Glyph.MUSIC -> {
+                line(9f, 17f, 9f, 5f); line(9f, 5f, 19f, 3.5f); line(19f, 3.5f, 19f, 15.5f)
+                drawCircle(tint, 2.6f * u, p(6.5f, 17.5f), style = stroke); drawCircle(tint, 2.6f * u, p(16.5f, 16f), style = stroke)
             }
             Glyph.MORE -> {
                 drawCircle(tint, 1.7f * u, p(6f, 12f)); drawCircle(tint, 1.7f * u, p(12f, 12f)); drawCircle(tint, 1.7f * u, p(18f, 12f))

@@ -22,12 +22,13 @@ Layers store their position and size as fractions of the frame (0–1), not as p
 - [x] **1:** Import, trim, draggable text, export
 - [x] **2:** Landscape editor: AE-style layer rows, multi-clip, split, text layers, sliding panels
 - [x] **2.5:** Autosave, undo/redo, projects page (multiple saved projects)
+- [x] **5:** Audio layers (each clip's sound is its own linked layer; music rows; keyframeable volume in dB), waveforms, media pool (viewer, in/out, Insert / Overwrite / Add)
 - [x] **4:** Real layer stacking (every overlapping clip plays and composites; preview player pool + export compositor) and multi-select (touch-and-hold, tap to toggle; move/split/duplicate/delete together)
 - [x] **3:** Keyframes. Every editable property is a track (position, scale, rotation, opacity, text size) with AE-style ◆ keys, easing, and pinch/twist on the preview
 
 ## Roadmap
 
 1. **Full-screen preview:** double-tap the preview. Vertical edits rotate to fill the screen; horizontal edits stay horizontal.
-2. **Media pool:** every shot added to a project lives in a floating media-pool window, which replaces the add-clip button. Tap to play any clip. Later: in/out points in the pool, then insert or overwrite into the timeline (Avid/Resolve style).
+2. **Drag from the media pool** straight onto the timeline (same as Add).
 4. **Transform tools:** corner pin, skew, flip, uniform and non-uniform scale. Every new parameter is keyframeable by default.
 6. Background removal and greenscreen keyer, tracking, colour.

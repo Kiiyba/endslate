@@ -74,7 +74,7 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
                     // rotates the selected layer. Keyframed props get a key at the playhead.
                     .pointerInput(Unit) {
                         detectTransformGestures { _, pan, zoom, rotation ->
-                            val sel = state.selected ?: return@detectTransformGestures
+                            val sel = state.selected?.takeIf { it.kind != LayerKind.AUDIO } ?: return@detectTransformGestures
                             val t = engine.playhead
                             val lt = sel.local(t)
                             val w = size.width.toFloat(); val h = size.height.toFloat()
