@@ -80,7 +80,7 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
                             engine.pause()
                             state.setProp(sel.id, Prop.X, (sel.value(Prop.X, lt) + pan.x / w).coerceIn(-0.5f, 1.5f), t)
                             state.setProp(sel.id, Prop.Y, (sel.value(Prop.Y, lt) + pan.y / h).coerceIn(-0.5f, 1.5f), t)
-                            if (zoom != 1f) state.setProp(sel.id, Prop.SCALE, (sel.value(Prop.SCALE, lt) * zoom).coerceIn(0.05f, 8f), t)
+                            if (zoom != 1f) state.setProp(sel.id, Prop.SCALE, (sel.value(Prop.SCALE, lt) * zoom).coerceIn(0.01f, 8f), t)
                             if (rotation != 0f) state.setProp(sel.id, Prop.ROTATION, sel.value(Prop.ROTATION, lt) + rotation, t)
                         }
                     },

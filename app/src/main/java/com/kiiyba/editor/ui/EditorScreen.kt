@@ -1,6 +1,7 @@
 package com.kiiyba.editor.ui
 
 import android.content.Intent
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
@@ -418,8 +419,8 @@ private fun LayerPanel(state: EditorState, engine: PreviewEngine, onClose: () ->
         val seekKey: (Long) -> Unit = { lt -> engine.pause(); engine.seek(layer.startMs + lt) }
 
         @Composable
-        fun row(p: Prop, range: ClosedFloatingPointRange<Float>, show: (Float) -> String) = PropRow(
-            layer, p, t, range, show,
+        fun row(p: Prop, range: ClosedFloatingPointRange<Float>) = PropRow(
+            layer, p, t, range, unitFor(p, state.canvasW, state.canvasH),
             onSet = { v -> state.setProp(layer.id, p, v, engine.playhead) },
             onToggleKey = { state.toggleKey(layer.id, p, engine.playhead) },
             onSeek = seekKey,
@@ -440,17 +441,17 @@ private fun LayerPanel(state: EditorState, engine: PreviewEngine, onClose: () ->
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(10.dp))
-            row(Prop.TEXT_SIZE, 0.02f..0.3f) { "${(it * 100).roundToInt()}" }
+            row(Prop.TEXT_SIZE, 0.02f..0.3f)
         }
 
         Spacer(Modifier.height(6.dp))
         Label("Transform")
         Spacer(Modifier.height(4.dp))
-        row(Prop.X, -0.5f..1.5f) { "${(it * 100).roundToInt()}%" }
-        row(Prop.Y, -0.5f..1.5f) { "${(it * 100).roundToInt()}%" }
-        row(Prop.SCALE, 0.05f..4f) { "${(it * 100).roundToInt()}%" }
-        row(Prop.ROTATION, -180f..180f) { "${it.roundToInt()}°" }
-        row(Prop.OPACITY, 0f..1f) { "${(it * 100).roundToInt()}%" }
+        row(Prop.X, -0.5f..1.5f)
+        row(Prop.Y, -0.5f..1.5f)
+        row(Prop.SCALE, 0f..4f)
+        row(Prop.ROTATION, -180f..180f)
+        row(Prop.OPACITY, 0f..1f)
 
         Spacer(Modifier.height(12.dp))
         TimingRow(layer)
@@ -477,7 +478,7 @@ private fun PropRow(
     prop: Prop,
     playhead: Long,
     range: ClosedFloatingPointRange<Float>,
-    show: (Float) -> String,
+    unit: PropUnit,
     onSet: (Float) -> Unit,
     onToggleKey: () -> Unit,
     onSeek: (Long) -> Unit,
@@ -489,10 +490,23 @@ private fun PropRow(
     val keyIndex = tr.keyAt(lt)
     val prev = tr.prevKey(lt)
     val next = tr.nextKey(lt)
+    var typing by remember { mutableStateOf(false) }
+    if (typing) ValueDialog(prop.label, unit.editText(v), onDismiss = { typing = false }) { typed ->
+        typed.replace(',', '.').toFloatOrNull()?.let { onSet(unit.fromDisplay(it)) }
+        typing = false
+    }
     Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(prop.label, color = Palette.TextHi, fontSize = 13.sp, modifier = Modifier.weight(1f))
-            Text(show(v), color = Palette.TextLo, fontSize = 12.sp)
+            // tap the number to type an exact value
+            Text(
+                unit.format(v), color = Palette.TextHi, fontSize = 12.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Palette.SurfaceHi)
+                    .clickable { typing = true }
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            )
             Spacer(Modifier.width(6.dp))
             if (tr.animated) KeyNav(left = true, enabled = prev != null) { prev?.let(onSeek) }
             Box(
@@ -530,6 +544,35 @@ private fun PropRow(
             }
         }
     }
+}
+
+@Composable
+private fun ValueDialog(label: String, initial: String, onDismiss: () -> Unit, onDone: (String) -> Unit) {
+    var text by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(initial, androidx.compose.ui.text.TextRange(0, initial.length))) }
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Palette.Surface,
+        title = { Text(label, color = Palette.TextHi, fontSize = 16.sp) },
+        text = {
+            OutlinedTextField(
+                value = text, onValueChange = { text = it }, singleLine = true,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal,
+                    imeAction = androidx.compose.ui.text.input.ImeAction.Done,
+                ),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { onDone(text.text) }),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Palette.Accent, unfocusedBorderColor = Palette.Line,
+                    focusedTextColor = Palette.TextHi, unfocusedTextColor = Palette.TextHi, cursorColor = Palette.Accent,
+                ),
+                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+            )
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = { onDone(text.text) }) { Text("Set", color = Palette.Accent) } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel", color = Palette.TextLo) } },
+    )
 }
 
 @Composable
