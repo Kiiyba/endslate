@@ -285,6 +285,14 @@ private fun PoolTile(m: MediaRef, selected: Boolean, onClick: () -> Unit) {
             } else {
                 WaveStrip(m, Modifier.fillMaxSize().padding(8.dp))
             }
+            // proxy being made for this clip
+            com.kiiyba.editor.Proxies.states[m.uri]?.takeIf { it.status == com.kiiyba.editor.Proxies.Status.MAKING }?.let {
+                Text(
+                    "1080p ${it.progress}%", color = Palette.Accent, fontSize = 9.sp,
+                    modifier = Modifier.align(Alignment.TopStart).padding(5.dp)
+                        .clip(RoundedCornerShape(4.dp)).background(Color(0xCC0C0C0E)).padding(horizontal = 4.dp),
+                )
+            }
             Text(
                 formatTimecode(m.outMs - m.inMs, 30f).substringBeforeLast(':'),
                 color = Color.White, fontSize = 10.sp,

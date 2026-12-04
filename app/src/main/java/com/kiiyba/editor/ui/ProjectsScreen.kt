@@ -71,7 +71,7 @@ import kotlinx.coroutines.withContext
 
 /** The home page: every saved project as a card. Tap to open; ⋯ to rename, duplicate or delete. */
 @Composable
-fun ProjectsScreen(onOpen: (String) -> Unit) {
+fun ProjectsScreen(onOpen: (String) -> Unit, onSettings: () -> Unit = {}) {
     val context = LocalContext.current
     var version by remember { mutableIntStateOf(0) } // bump to reload the list
     val projects by produceState<List<ProjectMeta>?>(null, version) {
@@ -93,6 +93,11 @@ fun ProjectsScreen(onOpen: (String) -> Unit) {
                     if (it.isNotEmpty()) Text("${it.size} project${if (it.size == 1) "" else "s"}", color = Palette.TextLo, fontSize = 13.sp)
                 }
                 Spacer(Modifier.weight(1f))
+                Box(
+                    Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onSettings),
+                    contentAlignment = Alignment.Center,
+                ) { GlyphIcon(Glyph.SETTINGS, tint = Palette.TextLo, size = 20.dp) }
+                Spacer(Modifier.width(10.dp))
                 Row(
                     Modifier
                         .clip(RoundedCornerShape(22.dp))

@@ -86,7 +86,7 @@ class PreviewEngine(context: Context) {
         fun forgetChanged() {
             for (k in 0 until size) {
                 val l = layers.firstOrNull { it.id == slotLayerId[k] }
-                if (l == null || keyOf(l) != loaded[k]) { slotLayerId[k] = null; slotActive[k] = false }
+                if (l == null || key(l) != loaded[k]) { slotLayerId[k] = null; slotActive[k] = false }
             }
         }
 
@@ -113,7 +113,7 @@ class PreviewEngine(context: Context) {
 
         private fun load(k: Int, l: Layer, offsetMs: Long, play: Boolean, forceSeek: Boolean) {
             val p = players[k]
-            val key = keyOf(l)
+            val key = key(l)
             if (loaded[k] != key) {
                 p.setMediaItem(
                     MediaItem.Builder()
@@ -166,12 +166,17 @@ class PreviewEngine(context: Context) {
             }
         }
 
+        /** Video plays the 1080p copy when there is one; sound always uses the original. */
+        private fun key(l: Layer) = Key(if (audioOnly) l.uri!! else mapVideoUri(l.uri!!), l.sourceInMs, l.durationMs)
+
         fun pauseAll() = players.forEach { it.pause() }
         fun release() = players.forEach { it.release() }
     }
 
     private data class Key(val uri: Uri, val startMs: Long, val lengthMs: Long)
-    private fun keyOf(l: Layer) = Key(l.uri!!, l.sourceInMs, l.durationMs)
+
+    /** Which file the preview plays for a clip (its 1080p proxy, if one is ready). */
+    var mapVideoUri: (Uri) -> Uri = { it }
 
     val video = Pool(MAX_PLAYERS, audioOnly = false, context)
     val audio = Pool(MAX_AUDIO, audioOnly = true, context)

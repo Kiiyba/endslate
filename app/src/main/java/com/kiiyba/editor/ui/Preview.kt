@@ -52,6 +52,9 @@ import com.kiiyba.editor.LayerKind
 import com.kiiyba.editor.PreviewEngine
 import com.kiiyba.editor.Prop
 import com.kiiyba.editor.R
+import com.kiiyba.editor.Proxies
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.width
 import com.kiiyba.editor.local
 import com.kiiyba.editor.track
 import com.kiiyba.editor.formatTimecode
@@ -148,6 +151,8 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             PlayTime(state, engine, Modifier.weight(1f))
+            ResolutionChip()
+            Spacer(Modifier.width(8.dp))
             Box(
                 Modifier
                     .size(40.dp)
@@ -160,6 +165,28 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
             }
         }
     }
+}
+
+/**
+ * Full / 1080p playback switch. Shown once there are 1080p copies (proxies) to switch to,
+ * or while one is being made (with its progress).
+ */
+@UnstableApi
+@Composable
+private fun ResolutionChip() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val making = Proxies.states.values.firstOrNull { it.status == Proxies.Status.MAKING }
+    if (!Proxies.anyReady && making == null) return
+    val on = Proxies.useProxies
+    Text(
+        if (making != null && on) "1080p · ${making.progress}%" else if (on) "1080p" else "Full",
+        color = if (on) Palette.Accent else Palette.TextLo, fontSize = 11.sp,
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (on) Palette.Accent.copy(alpha = 0.15f) else Palette.SurfaceHi)
+            .clickable { Proxies.setUseProxies(context, !on) }
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+    )
 }
 
 /** Its own small composable, so only this text redraws as the playhead moves. */

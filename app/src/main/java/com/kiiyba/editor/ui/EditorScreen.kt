@@ -73,6 +73,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.flow.collectLatest
 import com.kiiyba.editor.ProjectStore
+import com.kiiyba.editor.Proxies
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -178,8 +179,15 @@ fun EditorScreen(
 
     // Hand the layers to the player shortly after edits settle (not on every drag frame).
     val layersNow by remember { derivedStateOf { state.layers.toList() } }
-    LaunchedEffect(layersNow) {
+    // Proxies: make 1080p copies of big clips (if switched on), and play them when ready.
+    val readyProxies by remember { derivedStateOf { Proxies.states.filterValues { it.status == Proxies.Status.READY }.keys.toSet() } }
+    LaunchedEffect(state.media.toList(), Proxies.autoProxies) {
+        state.media.filter { it.kind == com.kiiyba.editor.MediaKind.VIDEO }.forEach { Proxies.ensure(context, it.uri) }
+        state.layers.filter { it.kind == LayerKind.VIDEO && it.uri != null }.forEach { Proxies.ensure(context, it.uri!!) }
+    }
+    LaunchedEffect(layersNow, readyProxies, Proxies.useProxies) {
         delay(120)
+        engine.mapVideoUri = { Proxies.playbackUri(context, it) }
         engine.setLayers(layersNow)
     }
     // Undo checkpoint: once the edit has been still for a moment, record it.

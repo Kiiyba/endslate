@@ -31,7 +31,7 @@ object Palette {
     val Audio = Color(0xFF3FA98C)
 }
 
-enum class Glyph { PLAY, PAUSE, ADD_VIDEO, ADD_TEXT, SPLIT, LAYER, EXPORT, TRASH, DUPLICATE, EYE, EYE_OFF, CLOSE, UNDO, REDO, NEW, GRID, MORE, MEDIA, MUSIC }
+enum class Glyph { PLAY, PAUSE, ADD_VIDEO, ADD_TEXT, SPLIT, LAYER, EXPORT, TRASH, DUPLICATE, EYE, EYE_OFF, CLOSE, UNDO, REDO, NEW, GRID, MORE, MEDIA, MUSIC, SETTINGS }
 
 /**
  * Hand-drawn line icons on a 24×24 grid. Drawing our own keeps the look consistent
@@ -108,6 +108,10 @@ fun GlyphIcon(g: Glyph, tint: Color = Palette.TextHi, size: Dp = 22.dp, modifier
             Glyph.GRID -> {
                 rrect(4f, 4f, 7f, 7f, 1.8f); rrect(13f, 4f, 7f, 7f, 1.8f)
                 rrect(4f, 13f, 7f, 7f, 1.8f); rrect(13f, 13f, 7f, 7f, 1.8f)
+            }
+            Glyph.SETTINGS -> { // sliders
+                line(4f, 7f, 20f, 7f); line(4f, 17f, 20f, 17f)
+                drawCircle(tint, 2.4f * u, p(9f, 7f)); drawCircle(tint, 2.4f * u, p(15f, 17f))
             }
             Glyph.MEDIA -> { // a stack of clips
                 rrect(3.5f, 7f, 14f, 12f, 2f)

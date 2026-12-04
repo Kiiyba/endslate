@@ -38,6 +38,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CrashLog.install(this)
+        Proxies.load(this)
         val lastCrash = CrashLog.take(this)
 
         enableEdgeToEdge()
@@ -56,9 +57,13 @@ class MainActivity : ComponentActivity() {
             ) {
                 // Projects page <-> editor, with a soft crossfade between them.
                 var openId by rememberSaveable { mutableStateOf<String?>(null) }
-                Crossfade(targetState = openId, animationSpec = tween(220), label = "screen") { id ->
-                    if (id == null) ProjectsScreen(onOpen = { openId = it })
-                    else ProjectEditor(id, onClose = { openId = null })
+                var settings by rememberSaveable { mutableStateOf(false) }
+                Crossfade(targetState = if (settings) "settings" else openId, animationSpec = tween(220), label = "screen") { id ->
+                    when (id) {
+                        "settings" -> com.kiiyba.editor.ui.SettingsScreen(onBack = { settings = false })
+                        null -> ProjectsScreen(onOpen = { openId = it }, onSettings = { settings = true })
+                        else -> ProjectEditor(id, onClose = { openId = null })
+                    }
                 }
 
                 var crash by remember { mutableStateOf(lastCrash) }

@@ -266,11 +266,15 @@ object Exporter {
         ).build()
 
     /** Runs one Transformer job to completion, reporting 0..100 progress. */
-    private suspend fun runTransformer(context: Context, composition: Composition, out: File, onProgress: (Int) -> Unit) =
+    internal suspend fun runTransformer(
+        context: Context, composition: Composition, out: File, onProgress: (Int) -> Unit,
+        configure: (Transformer.Builder) -> Unit = {},
+    ) =
         coroutineScope {
             val transformer = Transformer.Builder(context)
                 .setVideoMimeType(MimeTypes.VIDEO_H264)
                 .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .also(configure)
                 .build()
             val progressJob = launch {
                 val holder = ProgressHolder()
