@@ -33,6 +33,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -78,8 +79,8 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
                             val lt = sel.local(t)
                             val w = size.width.toFloat(); val h = size.height.toFloat()
                             engine.pause()
-                            state.setProp(sel.id, Prop.X, (sel.value(Prop.X, lt) + pan.x / w).coerceIn(-0.5f, 1.5f), t)
-                            state.setProp(sel.id, Prop.Y, (sel.value(Prop.Y, lt) + pan.y / h).coerceIn(-0.5f, 1.5f), t)
+                            state.setProp(sel.id, Prop.X, (sel.value(Prop.X, lt) + pan.x / w).coerceIn(0f, 1f), t)
+                            state.setProp(sel.id, Prop.Y, (sel.value(Prop.Y, lt) + pan.y / h).coerceIn(0f, 1f), t)
                             if (zoom != 1f) state.setProp(sel.id, Prop.SCALE, (sel.value(Prop.SCALE, lt) * zoom).coerceIn(0.01f, 8f), t)
                             if (rotation != 0f) state.setProp(sel.id, Prop.ROTATION, sel.value(Prop.ROTATION, lt) + rotation, t)
                         }
@@ -91,9 +92,16 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
                 // PERFORMANCE: nothing in this block reads the playhead directly. Per-frame
                 // values are read inside graphicsLayer/offset lambdas, which re-run in the
                 // cheap drawing stage instead of rebuilding the whole preview 60x a second.
-                // Two stacked players (see PreviewEngine): only the active one is visible, and
-                // only once it has drawn a frame of its clip.
-                for (slot in 0..1) {
+                // Every layer is stacked in row order: the top row is drawn last (in front).
+                // zIndex = how far up the stack a layer sits.
+                fun zOf(id: Long?): Float {
+                    val row = state.layers.indexOfFirst { it.id == id }
+                    return if (row < 0) 0f else (state.layers.size - row).toFloat()
+                }
+
+                // One view per video player (see PreviewEngine). A player's picture shows only
+                // while its clip is under the playhead and it has drawn a frame of it.
+                for (slot in 0 until PreviewEngine.MAX_PLAYERS) {
                     AndroidView(
                         factory = { ctx ->
                             (LayoutInflater.from(ctx).inflate(R.layout.player_view, null) as PlayerView)
@@ -101,10 +109,11 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
                         },
                         modifier = Modifier
                             .fillMaxSize()
+                            .zIndex(zOf(engine.slotLayerId[slot]))
                             .graphicsLayer {
-                                val shown = engine.videoVisible && engine.activeSlot == slot && engine.slotReady[slot]
-                                if (!shown) { alpha = 0f; return@graphicsLayer }
-                                val video = engine.slotLayerId[slot]?.let { state.find(it) } ?: return@graphicsLayer
+                                val shown = engine.slotActive[slot] && engine.slotReady[slot]
+                                val video = engine.slotLayerId[slot]?.let { state.find(it) }
+                                if (!shown || video == null) { alpha = 0f; return@graphicsLayer }
                                 val vt = video.local(engine.playhead)
                                 translationX = (video.value(Prop.X, vt) - 0.5f) * w
                                 translationY = (video.value(Prop.Y, vt) - 0.5f) * h
@@ -115,7 +124,6 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
                             },
                     )
                 }
-                if (!engine.videoVisible) Box(Modifier.fillMaxSize().background(Color.Black))
 
                 if (state.layers.isEmpty()) {
                     Text("No clips yet", color = Palette.TextLo, fontSize = 12.sp, modifier = Modifier.align(Alignment.Center))
@@ -129,7 +137,7 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
                 }
                 activeTexts.forEach { layer ->
                     key(layer.id) {
-                        PreviewText(layer, { engine.playhead }, w, h, state.selectedId == layer.id) {
+                        PreviewText(layer, { engine.playhead }, w, h, state.selectedId == layer.id, Modifier.zIndex(zOf(layer.id))) {
                             state.selectedId = layer.id
                         }
                     }
@@ -171,7 +179,7 @@ private fun PlayTime(state: EditorState, engine: PreviewEngine, modifier: Modifi
  */
 @Composable
 private fun PreviewText(
-    layer: Layer, playhead: () -> Long, w: Float, h: Float, selected: Boolean, onSelect: () -> Unit,
+    layer: Layer, playhead: () -> Long, w: Float, h: Float, selected: Boolean, modifier: Modifier, onSelect: () -> Unit,
 ) {
     val density = LocalDensity.current
     var size by remember { mutableStateOf(IntSize.Zero) }
@@ -187,7 +195,7 @@ private fun PreviewText(
             fontSize = with(density) { fontPx.toSp() },
             shadow = Shadow(Color(0x99000000), Offset(0f, fontPx * 0.04f), fontPx * 0.08f),
         ),
-        modifier = Modifier
+        modifier = modifier
             .onSizeChanged { size = it }
             .offset {
                 val lt = layer.local(playhead())

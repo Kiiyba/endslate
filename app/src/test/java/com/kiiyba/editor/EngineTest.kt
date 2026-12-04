@@ -18,7 +18,7 @@ class EngineTest {
         val layers = texts.mapIndexed { i, (start, dur) -> Layer(i + 1L, LayerKind.TEXT, "T$i", start, dur, text = "x") }
         return PreviewEngine(ApplicationProvider.getApplicationContext()).apply {
             fps = 30f
-            setSegments(buildSegments(layers))
+            setLayers(layers)
         }
     }
 

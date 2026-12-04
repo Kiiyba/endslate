@@ -87,7 +87,6 @@ import com.kiiyba.editor.Exporter
 import com.kiiyba.editor.Layer
 import com.kiiyba.editor.LayerKind
 import com.kiiyba.editor.PreviewEngine
-import com.kiiyba.editor.buildSegments
 import com.kiiyba.editor.readClipInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -177,11 +176,11 @@ fun EditorScreen(
         )
     }
 
-    // Rebuild the playback list shortly after edits settle (not on every drag frame).
-    val segments by remember { derivedStateOf { buildSegments(state.layers.toList()) } }
-    LaunchedEffect(segments) {
+    // Hand the layers to the player shortly after edits settle (not on every drag frame).
+    val layersNow by remember { derivedStateOf { state.layers.toList() } }
+    LaunchedEffect(layersNow) {
         delay(120)
-        engine.setSegments(segments)
+        engine.setLayers(layersNow)
     }
     // Undo checkpoint: once the edit has been still for a moment, record it.
     // (So a whole drag, or a burst of typing, becomes one undo step.)
@@ -257,28 +256,51 @@ fun EditorScreen(
                         panel = Panel.LAYER; lastPanel = Panel.LAYER
                     }
                     ToolbarDivider()
-                    RailButton(Glyph.SPLIT, enabled = state.selected != null) {
+                    // These act on every selected layer (one, or many in select mode).
+                    val anySelected = state.selection.isNotEmpty()
+                    RailButton(Glyph.SPLIT, enabled = anySelected) {
                         panel = null
-                        val id = state.selectedId ?: return@RailButton
-                        if (!state.split(id, engine.playhead)) {
-                            Toast.makeText(context, "Move the playhead over the selected layer", Toast.LENGTH_SHORT).show()
+                        if (!state.splitSelected(engine.playhead)) {
+                            Toast.makeText(context, "Move the playhead over a selected layer", Toast.LENGTH_SHORT).show()
                         }
                     }
-                    RailButton(Glyph.TRASH, enabled = state.selected != null) {
+                    RailButton(Glyph.DUPLICATE, enabled = anySelected) {
                         panel = null
-                        state.selectedId?.let { state.delete(it) } // undoable like everything else
+                        state.duplicateSelected()
+                    }
+                    RailButton(Glyph.TRASH, enabled = anySelected) {
+                        panel = null
+                        state.deleteSelected() // undoable like everything else
                     }
                     RailButton(Glyph.LAYER, active = panel == Panel.LAYER) { openPanel(Panel.LAYER) }
-                    Text(
-                        projectName,
-                        color = Palette.TextLo, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { renaming = true }
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                    )
+                    if (state.selectMode) {
+                        // Select mode: show how many are selected; ✕ leaves select mode.
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                            Row(
+                                Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Palette.Accent.copy(alpha = 0.18f))
+                                    .clickable { state.clearSelection() }
+                                    .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("${state.selection.size} selected", color = Palette.Accent, fontSize = 13.sp)
+                                Spacer(Modifier.width(6.dp))
+                                GlyphIcon(Glyph.CLOSE, tint = Palette.Accent, size = 14.dp)
+                            }
+                        }
+                    } else {
+                        Text(
+                            projectName,
+                            color = Palette.TextLo, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { renaming = true }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                        )
+                    }
                     RailButton(Glyph.UNDO, enabled = state.canUndo || state.hasPendingChanges) { engine.pause(); state.undo() }
                     RailButton(Glyph.REDO, enabled = state.canRedo) { engine.pause(); state.redo() }
                     ToolbarDivider()
@@ -447,8 +469,8 @@ private fun LayerPanel(state: EditorState, engine: PreviewEngine, onClose: () ->
         Spacer(Modifier.height(6.dp))
         Label("Transform")
         Spacer(Modifier.height(4.dp))
-        row(Prop.X, -0.5f..1.5f)
-        row(Prop.Y, -0.5f..1.5f)
+        row(Prop.X, 0f..1f) // centre stays inside the frame (the export compositor requires it)
+        row(Prop.Y, 0f..1f)
         row(Prop.SCALE, 0f..4f)
         row(Prop.ROTATION, -180f..180f)
         row(Prop.OPACITY, 0f..1f)
@@ -461,8 +483,8 @@ private fun LayerPanel(state: EditorState, engine: PreviewEngine, onClose: () ->
             PanelAction(if (layer.visible) Glyph.EYE else Glyph.EYE_OFF, if (layer.visible) "Hide" else "Show") {
                 state.toggleVisible(layer.id)
             }
-            PanelAction(Glyph.DUPLICATE, "Duplicate") { state.duplicate(layer.id) }
-            PanelAction(Glyph.TRASH, "Delete") { state.delete(layer.id) }
+            PanelAction(Glyph.DUPLICATE, "Duplicate") { state.duplicateSelected() }
+            PanelAction(Glyph.TRASH, "Delete") { state.deleteSelected() }
         }
     }
 }

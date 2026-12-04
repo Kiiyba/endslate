@@ -101,6 +101,7 @@ fun Timeline(
     var lastTapId by remember { mutableStateOf<Long?>(null) }
     var lastTapAt by remember { mutableStateOf(0L) }
     fun tapLayer(id: Long) {
+        if (state.selectMode) { state.toggleSelect(id); return } // select mode: taps toggle
         val now = android.os.SystemClock.uptimeMillis()
         if (lastTapId == id && now - lastTapAt < 350) {
             state.selectedId = id; onOpenLayer(); lastTapId = null
@@ -239,7 +240,13 @@ fun Timeline(
                             } while (e.changes.any { it.pressed })
                         }
                     }
-                    .pointerInput(Unit) { detectTapGestures { state.selectedId = null; onTapOutsidePanel() } },
+                    .pointerInput(Unit) {
+                        detectTapGestures {
+                            // In select mode only tapping a layer again deselects it.
+                            if (!state.selectMode) state.selectedId = null
+                            onTapOutsidePanel()
+                        }
+                    },
             ) {
                 // empty-row backdrop so the label column reads as one strip
                 Box(Modifier.width(LabelW).fillMaxHeight().background(Palette.Surface))
@@ -262,7 +269,11 @@ fun Timeline(
                         LayerRow(
                             layer = layer,
                             index = index,
-                            selected = state.selectedId == layer.id,
+                            selected = state.isSelected(layer.id),
+                            onLongPress = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                state.enterSelectMode(layer.id)
+                            },
                             px = px,
                             scrollX = scrollX,
                             modifier = Modifier.offset { IntOffset(0, (y - scrollY).roundToInt()) },
@@ -290,10 +301,13 @@ fun Timeline(
                             },
                             barDrag = Modifier.pointerInput(layer.id) {
                                 var origStart = 0L
+                                var group = emptyMap<Long, Long>()
                                 var acc = 0f
                                 detectHorizontalDragGestures(
                                     onDragStart = {
-                                        state.selectedId = layer.id
+                                        // Dragging a selected layer moves every selected layer together.
+                                        if (!state.isSelected(layer.id)) state.selectedId = layer.id
+                                        group = state.selection.mapNotNull { id -> state.find(id)?.let { id to it.startMs } }.toMap()
                                         origStart = state.find(layer.id)?.startMs ?: 0L
                                         acc = 0f
                                     },
@@ -304,7 +318,7 @@ fun Timeline(
                                     val raw = (origStart + acc / pxNow).toLong()
                                     val s = snapDelta(listOf(raw, raw + l.durationMs), l.id)
                                     tick(s != 0L)
-                                    state.update(l.id) { it.copy(startMs = snapToFrame(max(0L, raw + s), state.fps)) }
+                                    state.moveGroup(group, snapToFrame(max(0L, raw + s), state.fps) - origStart)
                                 }
                             },
                             leftHandle = Modifier.pointerInput(layer.id) {
@@ -383,6 +397,7 @@ private fun LayerRow(
     scrollX: Float,
     modifier: Modifier,
     onSelect: () -> Unit,
+    onLongPress: () -> Unit,
     onToggleVisible: () -> Unit,
     labelDrag: Modifier,
     barDrag: Modifier,
@@ -398,7 +413,7 @@ private fun LayerRow(
                 .width(LabelW)
                 .fillMaxHeight()
                 .background(if (selected) Palette.SurfaceHi else Palette.Surface)
-                .pointerInput(layer.id) { detectTapGestures { onSelect() } }
+                .pointerInput(layer.id) { detectTapGestures(onTap = { onSelect() }, onLongPress = { onLongPress() }) }
                 .then(labelDrag),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -441,7 +456,7 @@ private fun LayerRow(
                     .clip(shape)
                     .background(color.copy(alpha = if (layer.visible) 0.88f else 0.25f))
                     .then(if (selected) Modifier.border(1.5.dp, Color.White, shape) else Modifier)
-                    .pointerInput(layer.id) { detectTapGestures { onSelect() } }
+                    .pointerInput(layer.id) { detectTapGestures(onTap = { onSelect() }, onLongPress = { onLongPress() }) }
                     .then(barDrag),
             ) {
                 Text(

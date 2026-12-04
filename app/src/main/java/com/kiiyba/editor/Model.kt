@@ -63,7 +63,46 @@ data class Project(
  */
 class EditorState(initial: Project = Project()) {
     val layers = mutableStateListOf<Layer>()
-    var selectedId by mutableStateOf<Long?>(null)
+    // ---------- selection ----------
+    // Normal mode: tapping a layer selects just that one.
+    // Select mode (entered by touch-and-hold): taps add/remove layers; nothing else deselects.
+    /** Every selected layer. */
+    val selection = mutableStateListOf<Long>()
+    var selectMode by mutableStateOf(false); private set
+    private var primary by mutableStateOf<Long?>(null)
+
+    /** The layer the layer panel edits (the most recently selected one). */
+    var selectedId: Long?
+        get() = primary
+        set(id) {
+            if (id == null) { clearSelection(); return }
+            if (!selectMode) selection.clear()
+            if (id !in selection) selection.add(id)
+            primary = id
+        }
+
+    fun isSelected(id: Long) = id in selection
+
+    fun enterSelectMode(id: Long) {
+        if (!selectMode) { selectMode = true; selection.clear(); primary?.let { selection.add(it) } }
+        if (id !in selection) selection.add(id)
+        primary = id
+    }
+
+    /** Select mode: a tap adds the layer, or removes it if it's already selected. */
+    fun toggleSelect(id: Long) {
+        if (id in selection) {
+            selection.remove(id)
+            if (primary == id) primary = selection.lastOrNull()
+            if (selection.isEmpty()) selectMode = false
+        } else {
+            selection.add(id); primary = id
+        }
+    }
+
+    fun clearSelection() {
+        selection.clear(); primary = null; selectMode = false
+    }
     var canvasW by mutableIntStateOf(1080)
     var canvasH by mutableIntStateOf(1920)
     /** Project frame rate: set from the first clip, changeable in the export panel. */
@@ -95,7 +134,9 @@ class EditorState(initial: Project = Project()) {
         layers.clear(); layers.addAll(p.layers)
         canvasW = p.canvasW; canvasH = p.canvasH; hasCanvas = p.hasCanvas
         nextId = maxOf(nextId, p.nextId); clipCount = p.clipCount; textCount = p.textCount; fps = p.fps
-        if (layers.none { it.id == selectedId }) selectedId = null
+        selection.removeAll { id -> layers.none { it.id == id } }
+        if (layers.none { it.id == primary }) primary = selection.lastOrNull()
+        if (selection.isEmpty()) selectMode = false
     }
 
     private fun refresh() {
@@ -174,7 +215,7 @@ class EditorState(initial: Project = Project()) {
     }
 
     /** Cut the selected layer at [t]. The second half becomes a new layer just above, like AE. */
-    fun split(id: Long, t: Long): Boolean {
+    fun split(id: Long, t: Long, commitAfter: Boolean = true): Boolean {
         val i = layers.indexOfFirst { it.id == id }
         if (i < 0) return false
         val l = layers[i]
@@ -187,23 +228,63 @@ class EditorState(initial: Project = Project()) {
             sourceInMs = l.sourceInMs + cut,
         ).shiftKeys(-cut)
         layers.add(i, right)
-        selectedId = right.id
-        commit()
+        if (commitAfter) { selectedId = right.id; commit() } else primary = right.id
         return true
     }
 
     fun duplicate(id: Long) {
+        val c = duplicateOne(id) ?: return
+        selectedId = c
+        commit()
+    }
+
+    private fun duplicateOne(id: Long): Long? {
         val i = layers.indexOfFirst { it.id == id }
-        if (i < 0) return
+        if (i < 0) return null
         val copy = layers[i].copy(id = nextId++, name = layers[i].name + " copy")
         layers.add(i, copy)
-        selectedId = copy.id
+        return copy.id
+    }
+
+    // ---------- acting on every selected layer ----------
+
+    /** Split every selected layer under [t]; the right-hand halves become the selection. */
+    fun splitSelected(t: Long): Boolean {
+        val ids = selection.toList()
+        val made = mutableListOf<Long>()
+        val keepMode = selectMode
+        for (id in ids) if (split(id, t, commitAfter = false)) made += primary!!
+        if (made.isEmpty()) return false
+        selection.clear(); selection.addAll(made); primary = made.last(); selectMode = keepMode && made.size > 0
         commit()
+        return true
+    }
+
+    /** Duplicate every selected layer (each copy goes just above its original); copies become the selection. */
+    fun duplicateSelected() {
+        val ids = selection.toList()
+        val copies = ids.mapNotNull { duplicateOne(it) }
+        if (copies.isEmpty()) return
+        selection.clear(); selection.addAll(copies); primary = copies.last()
+        commit()
+    }
+
+    fun deleteSelected() {
+        val ids = selection.toSet()
+        layers.removeAll { it.id in ids }
+        clearSelection()
+        commit()
+    }
+
+    /** Move every layer in [origStarts] by the same amount (clamped so none goes before 0). */
+    fun moveGroup(origStarts: Map<Long, Long>, deltaMs: Long) {
+        val d = deltaMs.coerceAtLeast(-(origStarts.values.minOrNull() ?: 0L))
+        origStarts.forEach { (id, start) -> update(id) { it.copy(startMs = snapToFrame(start + d, fps)) } }
     }
 
     fun delete(id: Long) {
         layers.removeAll { it.id == id }
-        if (selectedId == id) selectedId = null
+        if (id in selection) toggleSelect(id)
         commit()
     }
 

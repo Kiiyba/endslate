@@ -50,7 +50,7 @@ class FramesTest {
         state.addClip(ClipInfo(Uri.parse("file:///nope.mp4"), 1080, 1920, 5_000, 30f))
         val engine = PreviewEngine(ApplicationProvider.getApplicationContext())
         engine.fps = 30f
-        engine.setSegments(buildSegments(state.layers.toList()))
+        engine.setLayers(state.layers.toList())
         for (t in listOf(17L, 1010L, 2499L, 3333L, 4987L)) {
             engine.seek(t)
             assertEquals(snapToFrame(t, 30f), engine.playhead)
