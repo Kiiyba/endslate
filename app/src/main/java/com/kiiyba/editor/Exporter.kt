@@ -89,7 +89,9 @@ object Exporter {
         try {
             onStage("Exporting")
             val composition = withContext(Dispatchers.IO) {
-                buildComposition(context, visible, totalMs, canvasW, canvasH, fps, temps)
+                buildComposition(context, visible, totalMs, canvasW, canvasH, fps, temps) { uri ->
+                    readClipInfo(context, uri).let { it.width to it.height }
+                }
             }
             val out = File(context.cacheDir, "export_${System.currentTimeMillis()}.mp4").also { temps += it }
             runTransformer(context, composition, out, onProgress)
@@ -103,25 +105,31 @@ object Exporter {
         }
     }
 
-    private fun buildComposition(
+    /** Builds the export plan. [clipSize] gives a clip's displayed width × height (swappable in tests). */
+    internal fun buildComposition(
         context: Context, layers: List<Layer>, totalMs: Long, w: Int, h: Int, fps: Float, temps: MutableList<File>,
+        clipSize: (Uri) -> Pair<Int, Int>,
     ): Composition {
         val frameRate = kotlin.math.round(fps).toInt().coerceAtLeast(1)
 
-        // Track 0: invisible timing track.
-        val timing = EditedMediaItemSequence.Builder(
-            EditedMediaItem.Builder(
-                MediaItem.Builder().setUri(Uri.fromFile(blackFrame(context, w, h))).setImageDurationMs(totalMs).build()
-            ).setFrameRate(frameRate).build()
-        ).build()
+        // Track 0: invisible timing track. It also carries a silent audio track, so the
+        // video always has sound even if no clip does. (Each track declares its own track
+        // types; the library's old all-tracks "force audio" switch breaks on these tracks.)
+        val timing = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO))
+            .addItem(
+                EditedMediaItem.Builder(
+                    MediaItem.Builder().setUri(Uri.fromFile(blackFrame(context, w, h))).setImageDurationMs(totalMs).build()
+                ).setFrameRate(frameRate).build()
+            )
+            .build()
 
         // Tracks 1..n: one per layer, top row first.
         val tracks = layers.map { layer ->
             if (layer.kind == LayerKind.VIDEO) {
-                val info = readClipInfo(context, layer.uri!!)
+                val (cw, ch) = clipSize(layer.uri!!)
                 // Fit the clip inside the frame (no bars), so a scale of 1.00 = fits the frame.
-                val s = min(w.toFloat() / info.width, h.toFloat() / info.height)
-                val fitW = even((info.width * s).roundToInt()); val fitH = even((info.height * s).roundToInt())
+                val s = min(w.toFloat() / cw, h.toFloat() / ch)
+                val fitW = even((cw * s).roundToInt()); val fitH = even((ch * s).roundToInt())
                 val item = EditedMediaItem.Builder(clipped(layer.uri, layer.sourceInMs, layer.durationMs))
                     .setEffects(Effects(listOf(), listOf(Presentation.createForWidthAndHeight(fitW, fitH, Presentation.LAYOUT_SCALE_TO_FIT))))
                     .build()
@@ -161,7 +169,6 @@ object Exporter {
 
         return Composition.Builder(listOf(timing) + tracks.map { it.sequence })
             .setVideoCompositorSettings(settings)
-            .experimentalSetForceAudioTrack(true)
             .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
             .build()
     }
