@@ -91,24 +91,30 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
                 // PERFORMANCE: nothing in this block reads the playhead directly. Per-frame
                 // values are read inside graphicsLayer/offset lambdas, which re-run in the
                 // cheap drawing stage instead of rebuilding the whole preview 60x a second.
-                AndroidView(
-                    factory = { ctx ->
-                        (LayoutInflater.from(ctx).inflate(R.layout.player_view, null) as PlayerView)
-                            .apply { player = engine.player }
-                    },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            val video = engine.currentLayerId?.let { state.find(it) } ?: return@graphicsLayer
-                            val vt = video.local(engine.playhead)
-                            translationX = (video.value(Prop.X, vt) - 0.5f) * w
-                            translationY = (video.value(Prop.Y, vt) - 0.5f) * h
-                            val s = video.value(Prop.SCALE, vt)
-                            scaleX = s; scaleY = s
-                            rotationZ = video.value(Prop.ROTATION, vt)
-                            alpha = video.value(Prop.OPACITY, vt).coerceIn(0f, 1f)
+                // Two stacked players (see PreviewEngine): only the active one is visible, and
+                // only once it has drawn a frame of its clip.
+                for (slot in 0..1) {
+                    AndroidView(
+                        factory = { ctx ->
+                            (LayoutInflater.from(ctx).inflate(R.layout.player_view, null) as PlayerView)
+                                .apply { player = engine.players[slot] }
                         },
-                )
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val shown = engine.videoVisible && engine.activeSlot == slot && engine.slotReady[slot]
+                                if (!shown) { alpha = 0f; return@graphicsLayer }
+                                val video = engine.slotLayerId[slot]?.let { state.find(it) } ?: return@graphicsLayer
+                                val vt = video.local(engine.playhead)
+                                translationX = (video.value(Prop.X, vt) - 0.5f) * w
+                                translationY = (video.value(Prop.Y, vt) - 0.5f) * h
+                                val s = video.value(Prop.SCALE, vt)
+                                scaleX = s; scaleY = s
+                                rotationZ = video.value(Prop.ROTATION, vt)
+                                alpha = video.value(Prop.OPACITY, vt).coerceIn(0f, 1f)
+                            },
+                    )
+                }
                 if (!engine.videoVisible) Box(Modifier.fillMaxSize().background(Color.Black))
 
                 if (state.layers.isEmpty()) {

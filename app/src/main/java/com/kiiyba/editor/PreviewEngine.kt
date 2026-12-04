@@ -1,34 +1,38 @@
 package com.kiiyba.editor
 
 import android.content.Context
+import android.net.Uri
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import kotlin.math.abs
 
 /**
- * Plays the flattened timeline.
+ * Plays the flattened timeline using TWO video players, like a pro editor:
  *
- * The TIMELINE CLOCK is in charge, not the video player:
- *  - In a gap, the clock just counts real time (the screen shows black).
- *  - In a clip, the clock follows the player while it's actually playing, but only if
- *    what the player reports makes sense (close to where the clock already is). A wild
- *    position (which phones occasionally report around a clip change) is ignored and the
- *    player is put back in line, instead of the playhead jumping.
- *  - While the player is still loading a clip, the clock waits for it.
+ *  - The ACTIVE player shows the current clip.
+ *  - The STANDBY player already has the NEXT clip loaded and paused on its first frame.
+ *  - At a cut the two simply swap, so the next picture is on screen instantly. Starting a
+ *    clip from cold (spinning up a decoder, finding the frame) takes a moment, and with one
+ *    player that moment shows up as a frozen frame, a flash, or the wrong clip.
  *
- * Clips that follow each other directly play straight through the player's playlist
- * (gapless, no seek, so no flash). The player is only told to stop at the end of a clip
- * when what comes next is a gap or the end of the timeline.
+ * The TIMELINE CLOCK is in charge: in gaps it counts real time; in a clip it follows the
+ * active player while it's playing, ignoring any position report that doesn't make sense.
+ *
+ * A player's picture is only shown once it has drawn a frame of the clip it's been given,
+ * so scrubbing to a clip that isn't loaded shows black for a moment, never the wrong clip.
  */
 @UnstableApi
 class PreviewEngine(context: Context) {
-    val player: ExoPlayer = ExoPlayer.Builder(context).build()
+    val players: List<ExoPlayer> = List(2) { ExoPlayer.Builder(context).build() }
 
     /** Project frame rate; the playhead always sits on a frame of this rate. */
     var fps: Float = 30f
@@ -40,38 +44,44 @@ class PreviewEngine(context: Context) {
 
     var playhead by mutableLongStateOf(0L); private set
     var playing by mutableStateOf(false); private set
+    /** False in gaps (the preview shows black). */
     var videoVisible by mutableStateOf(false); private set
-    /** The video layer currently on screen (so the preview can apply its transform). */
-    var currentLayerId by mutableStateOf<Long?>(null); private set
+    /** Which player's picture is showing (0 or 1). */
+    var activeSlot by mutableIntStateOf(0); private set
+    /** Per player: has it drawn a frame of the clip it currently holds? */
+    val slotReady = mutableStateListOf(false, false)
+    /** Per player: which video layer it's showing (for that layer's transform). */
+    val slotLayerId = mutableStateListOf<Long?>(null, null)
+    /** The video layer on screen right now. */
+    val currentLayerId: Long? get() = if (videoVisible) slotLayerId[activeSlot] else null
 
     private var segs: List<Segment> = emptyList()
-    private var playlistIndex = IntArray(0) // segment -> playlist item, or -1 for gaps
     private var current = -1
     private var lastCorrection = 0L
 
+    /** What each player has loaded: clip file + which part of it. */
+    private data class Key(val uri: Uri, val startMs: Long, val lengthMs: Long)
+    private val loaded = arrayOfNulls<Key>(2)
+
+    init {
+        players.forEachIndexed { k, p ->
+            p.addListener(object : Player.Listener {
+                override fun onRenderedFirstFrame() { slotReady[k] = true }
+            })
+        }
+    }
+
     val totalMs: Long get() = segs.lastOrNull()?.endMs ?: 0L
+
+    private val active get() = players[activeSlot]
+    private val standbySlot get() = 1 - activeSlot
+
+    private fun keyOf(i: Int): Key? = segs.getOrNull(i)?.let { s -> s.layer?.uri?.let { Key(it, s.sourceStartMs, s.lengthMs) } }
+    private fun isVideo(i: Int) = keyOf(i) != null
 
     fun setSegments(new: List<Segment>) {
         if (new == segs) return
         segs = new
-        val items = mutableListOf<MediaItem>()
-        playlistIndex = IntArray(new.size) { i ->
-            val s = new[i]
-            val l = s.layer
-            if (l?.uri == null) -1 else {
-                items += MediaItem.Builder()
-                    .setUri(l.uri)
-                    .setClippingConfiguration(
-                        MediaItem.ClippingConfiguration.Builder()
-                            .setStartPositionMs(s.sourceStartMs)
-                            .setEndPositionMs(s.sourceStartMs + s.lengthMs)
-                            .build()
-                    ).build()
-                items.size - 1
-            }
-        }
-        player.setMediaItems(items)
-        player.prepare()
         clock = clock.coerceIn(0.0, totalMs.toDouble())
         enter(segAt(clock.toLong()))
     }
@@ -92,7 +102,7 @@ class PreviewEngine(context: Context) {
 
     fun pause() {
         playing = false
-        player.pause()
+        players.forEach { it.pause() }
     }
 
     private fun segAt(t: Long): Int {
@@ -100,25 +110,52 @@ class PreviewEngine(context: Context) {
         return if (i < 0 && segs.isNotEmpty() && t >= totalMs) segs.lastIndex else i
     }
 
-    private fun isVideo(i: Int) = i in segs.indices && playlistIndex[i] >= 0
+    /** Put segment [seg]'s clip into player [slot] at [offsetMs]. Reuses what's loaded if it can. */
+    private fun load(slot: Int, seg: Int, offsetMs: Long, play: Boolean) {
+        val key = keyOf(seg) ?: return
+        val p = players[slot]
+        if (loaded[slot] != key) {
+            p.setMediaItem(
+                MediaItem.Builder()
+                    .setUri(key.uri)
+                    .setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(key.startMs)
+                            .setEndPositionMs(key.startMs + key.lengthMs)
+                            .build()
+                    ).build(),
+                offsetMs,
+            )
+            p.prepare()
+            loaded[slot] = key
+            slotReady[slot] = false // hide until it has drawn this clip
+        } else if (abs(p.currentPosition - offsetMs) > 60) { // within ~2 frames: already there
+            p.seekTo(offsetMs)
+        }
+        slotLayerId[slot] = segs[seg].layer?.id
+        p.volume = if (slot == activeSlot) 1f else 0f
+        p.playWhenReady = play
+    }
 
-    /** Make segment [i] the current one and line the player up with the clock. */
+    /** Make segment [i] current: swap to the standby player if it already holds it. */
     private fun enter(i: Int) {
         current = i
-        currentLayerId = segs.getOrNull(i)?.layer?.id
         if (!isVideo(i)) {
             videoVisible = false
-            player.pause()
-            return
+            players.forEach { it.pause() }
+        } else {
+            if (loaded[standbySlot] == keyOf(i) && loaded[activeSlot] != keyOf(i)) {
+                activeSlot = standbySlot // the cut: next clip is already waiting
+            }
+            videoVisible = true
+            players[standbySlot].pause()
+            load(activeSlot, i, (clock - segs[i].startMs).toLong().coerceAtLeast(0), playing)
         }
-        videoVisible = true
-        // Run straight on into the next clip if one follows directly; stop if a gap/end does.
-        player.pauseAtEndOfMediaItems = !isVideo(i + 1)
-        val idx = playlistIndex[i]
-        val target = (clock - segs[i].startMs).toLong().coerceAtLeast(0)
-        val lined = player.currentMediaItemIndex == idx && abs(player.currentPosition - target) < 120
-        if (!lined) player.seekTo(idx, target)
-        player.playWhenReady = playing
+        // Get the next clip ready on the other player, paused on its first frame.
+        // (In a gap, the idle active player may already hold it; then there's nothing to do.)
+        val next = ((i + 1) until segs.size).firstOrNull { isVideo(it) } ?: return
+        val activeHasIt = !isVideo(i) && loaded[activeSlot] == keyOf(next)
+        if (!activeHasIt) load(standbySlot, next, 0, false)
     }
 
     /** Called once per screen frame. */
@@ -132,23 +169,10 @@ class PreviewEngine(context: Context) {
         if (!isVideo(i)) {
             clock += dt
         } else {
-            val idx = playlistIndex[i]
-            val item = player.currentMediaItemIndex
-            if (item != idx) {
-                // The player moved on by itself: fine if it's the clip that comes next.
-                if (isVideo(i + 1) && playlistIndex[i + 1] == item) {
-                    val n = segs[i + 1]
-                    val pos = n.startMs + player.currentPosition
-                    clock = if (abs(pos - n.startMs) < 400) pos.toDouble() else n.startMs.toDouble()
-                    enter(i + 1)
-                } else {
-                    enter(i) // somewhere unexpected: put it back
-                }
-                return
-            }
+            val p = active
             when {
-                player.isPlaying -> {
-                    val pos = s.startMs + player.currentPosition
+                p.isPlaying -> {
+                    val pos = s.startMs + p.currentPosition
                     if (abs(pos - clock) < 400) {
                         clock = pos.toDouble().coerceIn(s.startMs.toDouble(), s.endMs.toDouble())
                     } else {
@@ -157,20 +181,16 @@ class PreviewEngine(context: Context) {
                         val now = android.os.SystemClock.uptimeMillis()
                         if (now - lastCorrection > 500) {
                             lastCorrection = now
-                            player.seekTo(idx, (clock - s.startMs).toLong().coerceAtLeast(0))
+                            p.seekTo((clock - s.startMs).toLong().coerceAtLeast(0))
                         }
                     }
                 }
-                // Stopped at the end of the clip (a gap or the end of the timeline follows).
-                !player.playWhenReady -> clock = s.endMs.toDouble()
-                // Still loading: the clock waits for the picture.
-                else -> Unit
+                p.playbackState == Player.STATE_ENDED -> clock = s.endMs.toDouble()
+                else -> Unit // still loading: the clock waits for the picture
             }
         }
 
-        // Clip into clip: let the player hand over by itself (seamless), don't force a seek.
-        val seamless = isVideo(i) && isVideo(i + 1) && player.playWhenReady
-        if (clock >= s.endMs - 1 && !seamless) {
+        if (clock >= s.endMs - 1) {
             if (i + 1 >= segs.size) { // end of timeline: loop
                 clock = 0.0
                 enter(segAt(0))
@@ -181,7 +201,7 @@ class PreviewEngine(context: Context) {
         }
     }
 
-    fun release() = player.release()
+    fun release() = players.forEach { it.release() }
 
     companion object {
         @androidx.compose.runtime.Composable
