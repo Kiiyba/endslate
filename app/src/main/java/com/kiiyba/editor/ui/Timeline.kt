@@ -438,14 +438,14 @@ fun Timeline(
                                     var delta = snapToFrame(raw + s, state.fps) - o.startMs
                                     delta = delta.coerceAtMost(o.durationMs - MIN_LEN_MS)
                                     delta = delta.coerceAtLeast(-o.startMs)
-                                    if (o.kind == LayerKind.VIDEO) delta = delta.coerceAtLeast(-o.sourceInMs)
+                                    if (o.uri != null) delta = delta.coerceAtLeast(-o.sourceInMs)
                                     // keyframes are stored relative to the layer start, so shift them
                                     // back by the same amount to keep them where they were in time
                                     state.update(o.id) {
                                         o.copy(
                                             startMs = o.startMs + delta,
                                             durationMs = o.durationMs - delta,
-                                            sourceInMs = if (o.kind == LayerKind.VIDEO) o.sourceInMs + delta else 0,
+                                            sourceInMs = if (o.uri != null) o.sourceInMs + delta else 0, // video AND audio: both play from a file
                                             text = it.text,
                                         ).shiftKeys(-delta)
                                     }
@@ -495,7 +495,7 @@ fun Timeline(
                                     val s = snapDelta(listOf(raw), setOf(o.id), playheadAt)
                                     tick(s != 0L)
                                     var dur = (snapToFrame(raw + s, state.fps) - o.startMs).coerceAtLeast(MIN_LEN_MS)
-                                    if (o.kind == LayerKind.VIDEO) dur = dur.coerceAtMost(o.sourceDurationMs - o.sourceInMs)
+                                    if (o.uri != null) dur = dur.coerceAtMost(o.sourceDurationMs - o.sourceInMs)
                                     state.update(o.id) { it.copy(durationMs = dur) }
                                     if (o.kind == LayerKind.VIDEO) state.find(o.id)?.let { l ->
                                         engine.scrubTo(l, l.sourceInMs + l.durationMs - frameToMs(1, state.fps)) // new last frame
