@@ -29,6 +29,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -141,6 +143,10 @@ fun Timeline(
 
         val pxNow by rememberUpdatedState(px)
         val maxX by rememberUpdatedState(maxScrollX)
+        // Gesture handlers are set up once, so they must read these live, not the first values.
+        val fitNow by rememberUpdatedState(fit)
+        val trackWNow by rememberUpdatedState(trackW)
+        val totalNow by rememberUpdatedState(total)
         val maxY by rememberUpdatedState(maxScrollY)
 
         fun xToMs(x: Float) = ((x + scrollX) / pxNow).toLong()
@@ -150,7 +156,7 @@ fun Timeline(
             snapshotFlow { engine.playhead }.collect { t ->
                 if (engine.playing) {
                     val x = t * pxNow - scrollX
-                    if (x > trackW * 0.92f || x < 0) scrollX = (t * pxNow - trackW * 0.15f).coerceIn(0f, maxX)
+                    if (x > trackWNow * 0.92f || x < 0) scrollX = (t * pxNow - trackWNow * 0.15f).coerceIn(0f, maxX)
                 }
             }
         }
@@ -226,19 +232,23 @@ fun Timeline(
                     .pointerInput(Unit) { // two-finger pinch zoom, centred on the fingers
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
+                            var cur = -1f // this gesture's zoom, kept here so fast events don't use a stale value
                             do {
                                 val e = awaitPointerEvent()
                                 if (e.changes.count { it.pressed } >= 2) {
                                     val z = e.calculateZoom()
                                     if (z != 1f) {
+                                        val tw = trackWNow; val f = fitNow
+                                        if (cur < 0f) cur = zoom ?: f
                                         // Zoom around the playhead: it stays put on screen
                                         // (or is brought to the middle if it was off-screen).
                                         val ph = engine.playhead.toFloat()
-                                        val onScreen = ph * pxNow - scrollX
-                                        val anchor = if (onScreen in 0f..trackW) onScreen else trackW / 2f
-                                        val newPx = (pxNow * z).coerceIn(fit * 0.5f, max(1.5f, fit))
+                                        val onScreen = ph * cur - scrollX
+                                        val anchor = if (onScreen in 0f..tw) onScreen else tw / 2f
+                                        val newPx = (cur * z).coerceIn(f * 0.5f, max(1.5f, f))
+                                        cur = newPx
                                         zoom = newPx
-                                        scrollX = (ph * newPx - anchor).coerceIn(0f, max(0f, total * newPx - trackW * 0.6f))
+                                        scrollX = (ph * newPx - anchor).coerceIn(0f, max(0f, totalNow * newPx - tw * 0.6f))
                                     }
                                     e.changes.forEach { it.consume() }
                                 }
@@ -502,12 +512,27 @@ private fun LayerRow(
                 .clipToBounds()
         ) {
             val x = layer.startMs * px - scrollX
-            val w = with(density) { (layer.durationMs * px).toDp() }
-            val shape = RoundedCornerShape(7.dp)
+            // Only lay out the part of the bar near the screen. A bar wider than the track
+            // used to get squashed to the track's width (so long clips looked short and the
+            // end handle sat in the wrong place); very long bars could also exceed the
+            // maximum size a layout allows.
+            val pad = with(density) { 48.dp.toPx() }
+            val fullW = layer.durationMs * px
+            val left = max(x, -pad)
+            val right = kotlin.math.min(x + fullW, trackWidth + pad).coerceAtLeast(left + 1f)
+            val shift = left - x // how much of the bar's start is cut off
+            val showLeftEnd = shift <= 0.5f
+            val showRightEnd = x + fullW <= right + 0.5f
+            val w = with(density) { (right - left).toDp() }
+            val shape = RoundedCornerShape(
+                topStart = if (showLeftEnd) 7.dp else 0.dp, bottomStart = if (showLeftEnd) 7.dp else 0.dp,
+                topEnd = if (showRightEnd) 7.dp else 0.dp, bottomEnd = if (showRightEnd) 7.dp else 0.dp,
+            )
             Box(
                 Modifier
-                    .offset { IntOffset(x.roundToInt(), 0) }
-                    .width(w)
+                    .offset { IntOffset(left.roundToInt(), 0) }
+                    .wrapContentWidth(Alignment.Start, unbounded = true)
+                    .requiredWidth(w)
                     .fillMaxHeight()
                     .padding(vertical = 7.dp)
                     .clip(shape)
@@ -517,13 +542,16 @@ private fun LayerRow(
                     .then(barDrag),
             ) {
                 if (layer.kind == LayerKind.AUDIO && layer.uri != null) {
-                    Waveform(layer, px, visibleFrom = -x, visibleTo = trackWidth - x)
+                    Waveform(layer, px, shift = shift, visibleFrom = -left, visibleTo = trackWidth - left)
                 }
                 Text(
                     if (layer.kind == LayerKind.TEXT) layer.text else layer.name,
                     color = Color.White.copy(alpha = 0.92f), fontSize = 12.sp,
                     maxLines = 1, overflow = TextOverflow.Clip,
-                    modifier = Modifier.align(Alignment.CenterStart).padding(horizontal = if (selected) 18.dp else 8.dp),
+                    modifier = Modifier.align(Alignment.CenterStart)
+                        // keep the name on screen when the bar starts off to the left
+                        .offset { IntOffset((-left).coerceAtLeast(0f).roundToInt(), 0) }
+                        .padding(horizontal = if (selected) 18.dp else 8.dp),
                 )
                 // keyframe markers
                 val keys = layer.keyTimes()
@@ -532,7 +560,7 @@ private fun LayerRow(
                         val d = 4.dp.toPx()
                         val y = size.height - d - 2.dp.toPx()
                         keys.forEach { k ->
-                            val kx = k * px
+                            val kx = k * px - shift
                             if (kx in 0f..size.width) {
                                 val path = androidx.compose.ui.graphics.Path().apply {
                                     moveTo(kx, y - d); lineTo(kx + d, y); lineTo(kx, y + d); lineTo(kx - d, y); close()
@@ -543,8 +571,8 @@ private fun LayerRow(
                     }
                 }
                 if (selected) {
-                    Handle(leftHandle.align(Alignment.CenterStart), trimMode)
-                    Handle(rightHandle.align(Alignment.CenterEnd), trimMode)
+                    if (showLeftEnd) Handle(leftHandle.align(Alignment.CenterStart), trimMode)
+                    if (showRightEnd) Handle(rightHandle.align(Alignment.CenterEnd), trimMode)
                 }
             }
         }
@@ -619,7 +647,7 @@ private fun PlayheadClock(state: EditorState, engine: PreviewEngine, modifier: M
 
 /** The sound's shape, drawn only for the part of the bar that's on screen. */
 @Composable
-private fun Waveform(layer: Layer, px: Float, visibleFrom: Float, visibleTo: Float) {
+private fun Waveform(layer: Layer, px: Float, shift: Float, visibleFrom: Float, visibleTo: Float) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val uri = layer.uri!!
@@ -631,7 +659,7 @@ private fun Waveform(layer: Layer, px: Float, visibleFrom: Float, visibleTo: Flo
         var x = visibleFrom.coerceAtLeast(0f)
         val end = visibleTo.coerceAtMost(size.width)
         while (x < end) {
-            val ms = layer.sourceInMs + (x / px).toLong()
+            val ms = layer.sourceInMs + ((x + shift) / px).toLong()
             val v = peaks.peakAt(ms) * (size.height * 0.42f)
             drawLine(Color.White.copy(alpha = 0.55f), Offset(x, mid - v), Offset(x, mid + v), step * 0.6f)
             x += step
