@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Endslate: an upside-down slate, the way it's held for an end slate. White outline only. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <group android:pivotX="54" android:pivotY="54" android:scaleX="0.84" android:scaleY="0.84" android:translateY="2">
+        <path android:pathData="M34.5,30 H73.5 A3.5,3.5 0 0 1 77,33.5 V57.5 A3.5,3.5 0 0 1 73.5,61 H34.5 A3.5,3.5 0 0 1 31,57.5 V33.5 A3.5,3.5 0 0 1 34.5,30 Z"
+            android:strokeColor="#FFFFFF" android:strokeWidth="3.6" android:strokeLineJoin="round" android:fillColor="#00000000" />
+        <path android:pathData="M47.5,45.5 A6.5,6.5 0 1 0 60.5,45.5 A6.5,6.5 0 1 0 47.5,45.5 Z"
+            android:strokeColor="#FFFFFF" android:strokeWidth="3.6" android:fillColor="#00000000" />
+        <path android:pathData="M74.5,61 L77,64"
+            android:strokeColor="#FFFFFF" android:strokeWidth="3.6" android:strokeLineCap="round" />
+        <group android:rotation="-11" android:pivotX="77" android:pivotY="64">
+            <path android:pathData="M33,64 H75 A2,2 0 0 1 77,66 V72 A2,2 0 0 1 75,74 H33 A2,2 0 0 1 31,72 V66 A2,2 0 0 1 33,64 Z"
+                android:strokeColor="#FFFFFF" android:strokeWidth="3.6" android:strokeLineJoin="round" android:fillColor="#00000000" />
+            <path android:pathData="M38,74 L44,64 M49,74 L55,64 M60,74 L66,64 M71,74 L76,65.5"
+                android:strokeColor="#FFFFFF" android:strokeWidth="3.6" android:strokeLineCap="round" />
+        </group>
+    </group>
+</vector>

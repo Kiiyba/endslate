@@ -87,6 +87,8 @@ fun ProjectsScreen(onOpen: (String) -> Unit, onSettings: () -> Unit = {}) {
         Column(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
             // ---------- header ----------
             Row(Modifier.fillMaxWidth().height(68.dp), verticalAlignment = Alignment.CenterVertically) {
+                Image(androidx.compose.ui.res.painterResource(com.kiiyba.editor.R.drawable.logo_mark), contentDescription = null, modifier = Modifier.size(30.dp))
+                Spacer(Modifier.width(10.dp))
                 Text("Endslate", color = Palette.TextHi, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp)
                 Spacer(Modifier.width(12.dp))
                 projects?.let {
