@@ -117,6 +117,8 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
                                 val shown = engine.slotActive[slot] && engine.slotReady[slot]
                                 val video = engine.slotLayerId[slot]?.let { state.find(it) }
                                 if (!shown || video == null) { alpha = 0f; return@graphicsLayer }
+                                // being slipped/trimmed: the scrub picture stands in for it
+                                if (engine.scrubLayerId == video.id && engine.scrubReady) { alpha = 0f; return@graphicsLayer }
                                 val vt = video.local(engine.playhead)
                                 translationX = (video.value(Prop.X, vt) - 0.5f) * w
                                 translationY = (video.value(Prop.Y, vt) - 0.5f) * h
@@ -127,6 +129,28 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
                             },
                     )
                 }
+
+                // Live frames while slipping or trimming a clip (see PreviewEngine.scrubTo).
+                AndroidView(
+                    factory = { ctx ->
+                        (LayoutInflater.from(ctx).inflate(R.layout.player_view, null) as PlayerView)
+                            .apply { player = engine.scrubPlayer }
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(zOf(engine.scrubLayerId))
+                        .graphicsLayer {
+                            val video = engine.scrubLayerId?.let { state.find(it) }
+                            if (video == null || !engine.scrubReady) { alpha = 0f; return@graphicsLayer }
+                            val vt = video.local(engine.playhead).coerceIn(0, video.durationMs)
+                            translationX = (video.value(Prop.X, vt) - 0.5f) * w
+                            translationY = (video.value(Prop.Y, vt) - 0.5f) * h
+                            val sc = video.value(Prop.SCALE, vt)
+                            scaleX = sc; scaleY = sc
+                            rotationZ = video.value(Prop.ROTATION, vt)
+                            alpha = video.value(Prop.OPACITY, vt).coerceIn(0f, 1f).coerceAtLeast(0.35f) // always visible enough to aim
+                        },
+                )
 
                 if (state.layers.isEmpty()) {
                     Text("No clips yet", color = Palette.TextLo, fontSize = 12.sp, modifier = Modifier.align(Alignment.Center))

@@ -209,6 +209,68 @@ class PreviewEngine(context: Context) {
         video.loadedFromCold = false; audio.loadedFromCold = false
     }
 
+    // ---------- scrub: live frames while slipping / trimming ----------
+    // Re-cutting a clip's player on every finger movement would reload it each time, so the
+    // picture only updated on release. A separate player holds the WHOLE file instead and
+    // just jumps around in it, drawn in place of the clip until its own player has caught up.
+
+    private val appContext = context.applicationContext
+    private val scrubLazy = lazy {
+        ExoPlayer.Builder(appContext).build().apply {
+            volume = 0f
+            setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC) // quick while dragging
+            addListener(object : Player.Listener {
+                override fun onRenderedFirstFrame() { scrubReady = true }
+            })
+        }
+    }
+    val scrubPlayer: ExoPlayer by scrubLazy
+    /** The layer being scrubbed (its normal picture is hidden while the scrub one shows). */
+    var scrubLayerId by mutableStateOf<Long?>(null); private set
+    var scrubReady by mutableStateOf(false); private set
+    private var scrubUri: Uri? = null
+    private var scrubReleasedAt = 0L
+
+    fun beginScrub(layerId: Long) {
+        scrubLayerId = layerId
+        scrubReleasedAt = 0L
+    }
+
+    /** Show [layer]'s source at [sourceMs] (ms into the file). */
+    fun scrubTo(layer: Layer, sourceMs: Long) {
+        if (scrubLayerId != layer.id) return
+        val uri = mapVideoUri(layer.uri ?: return)
+        val p = scrubPlayer
+        if (uri != scrubUri) {
+            scrubUri = uri; scrubReady = false
+            p.setMediaItem(MediaItem.fromUri(uri), sourceMs.coerceAtLeast(0))
+            p.prepare()
+        } else {
+            p.seekTo(sourceMs.coerceAtLeast(0))
+        }
+    }
+
+    /** Finger lifted: let the clip's own player show the exact frame, then hide the scrub one. */
+    fun endScrub() {
+        if (scrubLayerId == null) return
+        scrubReleasedAt = android.os.SystemClock.uptimeMillis()
+        scrubPlayer.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)
+        scrubPlayer.seekTo(scrubPlayer.currentPosition) // land exactly on the last frame asked for
+        scrubPlayer.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
+    }
+
+    /** Hand back from the scrub picture once the clip's player has drawn (or after a moment). */
+    private fun settleScrub() {
+        val id = scrubLayerId ?: return
+        if (scrubReleasedAt == 0L) return
+        val k = (0 until video.size).firstOrNull { video.slotLayerId[it] == id }
+        val onScreen = video.layers.any { it.id == id && it.activeAt(clock.toLong()) }
+        val caughtUp = !onScreen || (k != null && video.slotActive[k] && video.slotReady[k])
+        val waited = android.os.SystemClock.uptimeMillis() - scrubReleasedAt
+        // (wait at least past the edit's 120 ms hand-over, so we don't hand back to the old cut)
+        if ((caughtUp && waited > 400) || waited > 2500) { scrubLayerId = null; scrubReleasedAt = 0L }
+    }
+
     /** Called whenever the edit changes. [layers] in row order (top first). */
     fun setLayers(layers: List<Layer>) {
         video.layers = layers.filter { it.kind == LayerKind.VIDEO && it.visible && it.uri != null }
@@ -234,6 +296,7 @@ class PreviewEngine(context: Context) {
 
     fun play() {
         if (totalMs <= 0) return
+        scrubLayerId = null
         if (clock >= totalMs - 40) clock = 0.0
         playing = true
         arrange(seeking = true)
@@ -249,6 +312,7 @@ class PreviewEngine(context: Context) {
 
     /** Called once per screen frame. */
     fun tick(deltaMs: Long) {
+        settleScrub()
         if (!playing) return
         val dt = deltaMs.coerceIn(0, 100) // a stalled frame mustn't fling the clock forward
 
@@ -272,5 +336,5 @@ class PreviewEngine(context: Context) {
         audio.follow(t)
     }
 
-    fun release() { video.release(); audio.release() }
+    fun release() { video.release(); audio.release(); if (scrubLazy.isInitialized()) scrubPlayer.release() }
 }

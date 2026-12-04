@@ -29,6 +29,18 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -233,46 +245,112 @@ fun EditorScreen(
     // Preview width, as a share of the space right of the rail (drag the divider; remembered).
     val layoutPrefs = remember { context.getSharedPreferences("layout", android.content.Context.MODE_PRIVATE) }
     var previewFrac by remember { mutableFloatStateOf(layoutPrefs.getFloat("previewFraction", 0.33f)) }
+    var railHidden by remember { mutableStateOf(layoutPrefs.getBoolean("railHidden", false)) }
+    var addMenu by remember { mutableStateOf(false) }
 
     Row(
         Modifier
             .fillMaxSize()
             .background(Palette.Bg)
-            .safeDrawingPadding()
+            // Keep clear of the status/navigation bars, but not the camera hole: its inset
+            // left a wide empty strip down one side in landscape.
+            .windowInsetsPadding(
+                WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical)
+                    .union(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
+            )
     ) {
         // ---------- Rail (vertical toolbar) ----------
-        Column(
-            Modifier.width(RAIL_W).fillMaxHeight().padding(vertical = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+        // Swipe it left to tuck it away (more room for the timeline), right to bring it back.
+        val railW by animateDpAsState(if (railHidden) RAIL_HIDDEN_W else RAIL_W, tween(200), label = "railW")
+        Box(
+            Modifier
+                .width(railW)
+                .fillMaxHeight()
+                .pointerInput(Unit) {
+                    var acc = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { acc = 0f },
+                        onDragEnd = {
+                            val hide = when {
+                                acc < -24.dp.toPx() -> true
+                                acc > 24.dp.toPx() -> false
+                                else -> railHidden
+                            }
+                            if (hide != railHidden) {
+                                railHidden = hide
+                                layoutPrefs.edit().putBoolean("railHidden", hide).apply()
+                            }
+                        },
+                    ) { change, dx -> change.consume(); acc += dx }
+                },
         ) {
-            RailButton(Glyph.GRID) { engine.pause(); onOpenProjects() }
-            RailDivider()
-            // Media pool: import video/audio, view, set in/out, insert/overwrite.
-            RailButton(Glyph.MEDIA, active = panel == Panel.POOL) { engine.pause(); openPanel(Panel.POOL) }
-            RailButton(Glyph.ADD_TEXT) {
-                engine.pause()
-                state.addText(engine.playhead)
-                panel = Panel.LAYER; lastPanel = Panel.LAYER
-            }
-            RailDivider()
-            // These act on every selected layer (one, or many in select mode).
-            val anySelected = state.selection.isNotEmpty()
-            RailButton(Glyph.SPLIT, enabled = anySelected) {
-                panel = null
-                if (!state.splitSelected(engine.playhead)) {
-                    Toast.makeText(context, "Move the playhead over a selected layer", Toast.LENGTH_SHORT).show()
+            if (railHidden) {
+                // tucked away: a slim grip; tap or swipe right to open
+                Box(
+                    Modifier.fillMaxSize().clickable {
+                        railHidden = false; layoutPrefs.edit().putBoolean("railHidden", false).apply()
+                    },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(Modifier.width(3.dp).height(36.dp).clip(RoundedCornerShape(2.dp)).background(Palette.TextLo))
                 }
+            } else Column(
+                Modifier.width(RAIL_W).fillMaxHeight().padding(vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                // pinned at the top
+                RailButton(Glyph.GRID) { engine.pause(); onOpenProjects() }
+                if (state.selectMode) SelectionBadge(state.selection.size) { state.clearSelection() }
+                RailDivider()
+                // the middle scrolls when there are more tools than room
+                Column(
+                    Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    // Media pool: import video/audio, view, set in/out, insert/overwrite.
+                    RailButton(Glyph.MEDIA, active = panel == Panel.POOL) { engine.pause(); openPanel(Panel.POOL) }
+                    // New layer: a menu, so solids/adjustment layers can join text later.
+                    Box {
+                        RailButton(Glyph.PLUS, active = addMenu) { addMenu = !addMenu }
+                        DropdownMenu(
+                            expanded = addMenu,
+                            onDismissRequest = { addMenu = false },
+                            containerColor = Palette.SurfaceHi,
+                            offset = androidx.compose.ui.unit.DpOffset(4.dp, 0.dp),
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Text", color = Palette.TextHi, fontSize = 14.sp) },
+                                leadingIcon = { GlyphIcon(Glyph.ADD_TEXT, tint = Palette.TextHi, size = 18.dp) },
+                                onClick = {
+                                    addMenu = false
+                                    engine.pause()
+                                    state.addText(engine.playhead)
+                                    panel = Panel.LAYER; lastPanel = Panel.LAYER
+                                },
+                            )
+                        }
+                    }
+                    RailDivider()
+                    // These act on every selected layer (one, or many in select mode).
+                    val anySelected = state.selection.isNotEmpty()
+                    RailButton(Glyph.SPLIT, enabled = anySelected) {
+                        panel = null
+                        if (!state.splitSelected(engine.playhead)) {
+                            Toast.makeText(context, "Move the playhead over a selected layer", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    RailButton(Glyph.DUPLICATE, enabled = anySelected) { panel = null; state.duplicateSelected() }
+                    RailButton(Glyph.TRASH, enabled = anySelected) { panel = null; state.deleteSelected() }
+                    RailDivider()
+                    RailButton(Glyph.TRIM, active = trimMode) { trimMode = !trimMode }
+                }
+                // pinned at the bottom
+                RailDivider()
+                RailButton(Glyph.UNDO, enabled = state.canUndo || state.hasPendingChanges) { engine.pause(); state.undo() }
+                RailButton(Glyph.REDO, enabled = state.canRedo) { engine.pause(); state.redo() }
+                RailDivider()
+                RailButton(Glyph.EXPORT, active = panel == Panel.EXPORT, accent = true) { openPanel(Panel.EXPORT) }
             }
-            RailButton(Glyph.DUPLICATE, enabled = anySelected) { panel = null; state.duplicateSelected() }
-            RailButton(Glyph.TRASH, enabled = anySelected) { panel = null; state.deleteSelected() }
-            RailDivider()
-            RailButton(Glyph.LAYER, active = panel == Panel.LAYER) { openPanel(Panel.LAYER) }
-            RailButton(Glyph.TRIM, active = trimMode) { trimMode = !trimMode }
-            Spacer(Modifier.weight(1f))
-            RailButton(Glyph.UNDO, enabled = state.canUndo || state.hasPendingChanges) { engine.pause(); state.undo() }
-            RailButton(Glyph.REDO, enabled = state.canRedo) { engine.pause(); state.redo() }
-            RailDivider()
-            RailButton(Glyph.EXPORT, active = panel == Panel.EXPORT, accent = true) { openPanel(Panel.EXPORT) }
         }
 
         BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
@@ -371,6 +449,19 @@ fun EditorScreen(
 }
 
 private val RAIL_W = 46.dp
+private val RAIL_HIDDEN_W = 14.dp
+
+/** "3 selected" for the rail: tap to clear the selection. */
+@Composable
+private fun SelectionBadge(count: Int, onClear: () -> Unit) {
+    Box(
+        Modifier.padding(top = 4.dp).size(30.dp).clip(CircleShape)
+            .background(Palette.Accent.copy(alpha = 0.22f)).clickable(onClick = onClear),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("$count", color = Palette.Accent, fontSize = 13.sp, maxLines = 1)
+    }
+}
 
 @Composable
 private fun RailDivider() {

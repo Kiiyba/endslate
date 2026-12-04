@@ -73,6 +73,7 @@ import com.kiiyba.editor.keyTimes
 import com.kiiyba.editor.Waveforms
 import com.kiiyba.editor.peakAt
 import com.kiiyba.editor.snapToFrame
+import com.kiiyba.editor.frameToMs
 import com.kiiyba.editor.formatTimecode
 import com.kiiyba.editor.shiftKeys
 import kotlin.math.abs
@@ -80,6 +81,8 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 private val RowH = 46.dp
+internal const val ROW_SCALE_MIN = 0.65f // ~30 dp rows
+internal const val ROW_SCALE_MAX = 2.2f  // ~100 dp rows
 private val LabelW = 116.dp
 private val RulerH = 30.dp
 private const val MIN_LEN_MS = 100L
@@ -118,7 +121,11 @@ fun Timeline(
 
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
-    val rowHpx = with(density) { RowH.toPx() }
+    // Row height: pinch vertically to make rows taller/shorter (1 = 46 dp).
+    var rowScale by remember { mutableFloatStateOf(1f) }
+    val rowH = RowH * rowScale
+    val rowHpx = with(density) { rowH.toPx() }
+    val rowHNow by rememberUpdatedState(rowHpx)
     val labelWpx = with(density) { LabelW.toPx() }
     val rulerHpx = with(density) { RulerH.toPx() }
     val snapPx = with(density) { 12.dp.toPx() }
@@ -168,11 +175,16 @@ fun Timeline(
             val old = scrollY; scrollY = (scrollY - d).coerceIn(0f, maxY); old - scrollY
         }
 
-        /** Snap a time to nearby edges/playhead; returns the adjustment in ms (0 if none). */
-        fun snapDelta(times: List<Long>, ignoreId: Long): Long {
+        /**
+         * Snap a time to nearby edges/the playhead; returns the adjustment in ms (0 if none).
+         * [ignore] = everything moving in this drag, and [playheadAt] = where the playhead was
+         * when the drag began. (Snapping to things that move with the finger, like a clip's own
+         * audio or a playhead that follows the trim, made edits stick in place.)
+         */
+        fun snapDelta(times: List<Long>, ignore: Set<Long>, playheadAt: Long, among: List<Layer> = state.layers): Long {
             val candidates = buildList {
-                add(0L); add(engine.playhead)
-                state.layers.forEach { if (it.id != ignoreId) { add(it.startMs); add(it.endMs) } }
+                add(0L); add(playheadAt)
+                among.forEach { if (it.id !in ignore) { add(it.startMs); add(it.endMs) } }
             }
             val limit = snapPx / pxNow
             var best: Long? = null
@@ -229,15 +241,25 @@ fun Timeline(
                     .clipToBounds()
                     .scrollable(hScroll, Orientation.Horizontal)
                     .scrollable(vScroll, Orientation.Vertical)
-                    .pointerInput(Unit) { // two-finger pinch zoom, centred on the fingers
+                    .pointerInput(Unit) { // two-finger pinch: spread sideways = zoom time, up/down = row height
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
-                            var cur = -1f // this gesture's zoom, kept here so fast events don't use a stale value
+                            var cur = -1f // this gesture's time zoom, kept here so fast events don't use a stale value
+                            var curRow = -1f
+                            val minSpan = 48.dp.toPx() // an axis the fingers barely spread along is ignored (too jumpy)
                             do {
                                 val e = awaitPointerEvent()
-                                if (e.changes.count { it.pressed } >= 2) {
-                                    val z = e.calculateZoom()
-                                    if (z != 1f) {
+                                val pressed = e.changes.filter { it.pressed && it.previousPressed }
+                                if (pressed.size >= 2) {
+                                    fun span(sel: (Offset) -> Float, now: Boolean): Float {
+                                        val v = pressed.map { sel(if (now) it.position else it.previousPosition) }
+                                        return v.max() - v.min()
+                                    }
+                                    val sx0 = span({ it.x }, false); val sx1 = span({ it.x }, true)
+                                    val sy0 = span({ it.y }, false); val sy1 = span({ it.y }, true)
+                                    val zx = if (sx0 > minSpan && sx1 > minSpan) sx1 / sx0 else 1f
+                                    val zy = if (sy0 > minSpan && sy1 > minSpan) sy1 / sy0 else 1f
+                                    if (zx != 1f) {
                                         val tw = trackWNow; val f = fitNow
                                         if (cur < 0f) cur = zoom ?: f
                                         // Zoom around the playhead: it stays put on screen
@@ -245,10 +267,19 @@ fun Timeline(
                                         val ph = engine.playhead.toFloat()
                                         val onScreen = ph * cur - scrollX
                                         val anchor = if (onScreen in 0f..tw) onScreen else tw / 2f
-                                        val newPx = (cur * z).coerceIn(f * 0.5f, max(1.5f, f))
+                                        val newPx = (cur * zx).coerceIn(f * 0.5f, max(1.5f, f))
                                         cur = newPx
                                         zoom = newPx
                                         scrollX = (ph * newPx - anchor).coerceIn(0f, max(0f, totalNow * newPx - tw * 0.6f))
+                                    }
+                                    if (zy != 1f) {
+                                        if (curRow < 0f) curRow = rowScale
+                                        val old = curRow
+                                        curRow = (curRow * zy).coerceIn(ROW_SCALE_MIN, ROW_SCALE_MAX)
+                                        // keep the rows between the fingers under the fingers
+                                        val cy = pressed.map { it.position.y }.average().toFloat()
+                                        scrollY = ((scrollY + cy) * (curRow / old) - cy).coerceAtLeast(0f)
+                                        rowScale = curRow
                                     }
                                     e.changes.forEach { it.consume() }
                                 }
@@ -302,6 +333,7 @@ fun Timeline(
                             },
                             hasAudio = layer.kind == LayerKind.VIDEO && state.children(layer.id).isNotEmpty(),
                             trackWidth = trackW,
+                            rowH = rowH,
                             onToggleVisible = { state.toggleVisible(layer.id) },
                             labelDrag = if (layer.isAttachedAudio) Modifier else Modifier.pointerInput(layer.id) {
                                 detectVerticalDragGestures(
@@ -318,10 +350,10 @@ fun Timeline(
                                     // reorder among top-level rows (a clip's audio row travels with it)
                                     val top = state.layers.filter { it.parentId == null }
                                     val i = top.indexOfFirst { it.id == layer.id }
-                                    if (dragRowOffset > rowHpx / 2 && i < top.lastIndex) {
-                                        state.moveRow(layer.id, +1); dragRowOffset -= rowHpx
-                                    } else if (dragRowOffset < -rowHpx / 2 && i > 0) {
-                                        state.moveRow(layer.id, -1); dragRowOffset += rowHpx
+                                    if (dragRowOffset > rowHNow / 2 && i < top.lastIndex) {
+                                        state.moveRow(layer.id, +1); dragRowOffset -= rowHNow
+                                    } else if (dragRowOffset < -rowHNow / 2 && i > 0) {
+                                        state.moveRow(layer.id, -1); dragRowOffset += rowHNow
                                     }
                                 }
                             },
@@ -330,17 +362,28 @@ fun Timeline(
                                 var orig = emptyList<Layer>()
                                 var acc = 0f
                                 detectHorizontalDragGestures(
-                                    onDragStart = { state.selectedId = layer.id; orig = state.layers.toList(); acc = 0f },
+                                    onDragStart = {
+                                        state.selectedId = layer.id; orig = state.layers.toList(); acc = 0f
+                                        engine.pause(); engine.beginScrub(layer.id)
+                                    },
+                                    onDragEnd = { engine.endScrub() },
+                                    onDragCancel = { engine.endScrub() },
                                 ) { change, dx ->
                                     change.consume()
                                     acc += dx
                                     // finger right = the picture moves right = earlier frames come into view
                                     state.slip(orig, layer.id, -(acc / pxNow).toLong())
+                                    // show the frame under the playhead (or the first frame) as it slides
+                                    state.find(layer.id)?.let { l ->
+                                        val at = if (l.activeAt(engine.playhead)) engine.playhead - l.startMs else 0L
+                                        engine.scrubTo(l, l.sourceInMs + at)
+                                    }
                                 }
                             } else Modifier.pointerInput(layer.id) {
                                 var origStart = 0L
                                 var group = emptyMap<Long, Long>()
                                 var acc = 0f
+                                var playheadAt = 0L
                                 detectHorizontalDragGestures(
                                     onDragStart = {
                                         // Dragging a selected layer moves every selected layer together.
@@ -348,6 +391,7 @@ fun Timeline(
                                         // ...and a clip's attached audio moves with it (dragging the audio alone moves just the audio)
                                         group = state.withLinked(state.selection).mapNotNull { id -> state.find(id)?.let { id to it.startMs } }.toMap()
                                         origStart = state.find(layer.id)?.startMs ?: 0L
+                                        playheadAt = engine.playhead
                                         acc = 0f
                                     },
                                 ) { change, dx ->
@@ -355,7 +399,7 @@ fun Timeline(
                                     acc += dx
                                     val l = state.find(layer.id) ?: return@detectHorizontalDragGestures
                                     val raw = (origStart + acc / pxNow).toLong()
-                                    val s = snapDelta(listOf(raw, raw + l.durationMs), l.id)
+                                    val s = snapDelta(listOf(raw, raw + l.durationMs), group.keys, playheadAt)
                                     tick(s != 0L)
                                     state.moveGroup(group, snapToFrame(max(0L, raw + s), state.fps) - origStart)
                                 }
@@ -363,22 +407,33 @@ fun Timeline(
                             leftHandle = if (trimMode) Modifier.pointerInput(layer.id, "rippleHead") {
                                 var orig = emptyList<Layer>()
                                 var acc = 0f
-                                detectHorizontalDragGestures(onDragStart = { orig = state.layers.toList(); acc = 0f }) { change, dx ->
+                                detectHorizontalDragGestures(
+                                    onDragStart = { orig = state.layers.toList(); acc = 0f; engine.pause(); engine.beginScrub(layer.id) },
+                                    onDragEnd = { engine.endScrub() },
+                                    onDragCancel = { engine.endScrub() },
+                                ) { change, dx ->
                                     change.consume()
                                     acc += dx
                                     state.rippleTrim(orig, layer.id, head = true, requestedMs = (acc / pxNow).toLong())
+                                    state.find(layer.id)?.let { l -> engine.scrubTo(l, l.sourceInMs) } // new first frame
                                 }
                             } else Modifier.pointerInput(layer.id) {
                                 var orig: Layer? = null
                                 var acc = 0f
+                                var playheadAt = 0L
                                 detectHorizontalDragGestures(
-                                    onDragStart = { orig = state.find(layer.id); acc = 0f },
+                                    onDragStart = {
+                                        orig = state.find(layer.id); acc = 0f; playheadAt = engine.playhead
+                                        if (orig?.kind == LayerKind.VIDEO) { engine.pause(); engine.beginScrub(layer.id) }
+                                    },
+                                    onDragEnd = { engine.endScrub() },
+                                    onDragCancel = { engine.endScrub() },
                                 ) { change, dx ->
                                     change.consume()
                                     acc += dx
                                     val o = orig ?: return@detectHorizontalDragGestures
                                     val raw = (o.startMs + acc / pxNow).toLong()
-                                    val s = snapDelta(listOf(raw), o.id)
+                                    val s = snapDelta(listOf(raw), setOf(o.id), playheadAt)
                                     tick(s != 0L)
                                     var delta = snapToFrame(raw + s, state.fps) - o.startMs
                                     delta = delta.coerceAtMost(o.durationMs - MIN_LEN_MS)
@@ -394,32 +449,57 @@ fun Timeline(
                                             text = it.text,
                                         ).shiftKeys(-delta)
                                     }
-                                    if (o.kind == LayerKind.VIDEO) { engine.pause(); engine.seek(o.startMs + delta) }
+                                    if (o.kind == LayerKind.VIDEO) state.find(o.id)?.let { l -> engine.scrubTo(l, l.sourceInMs) } // new first frame
                                 }
                             },
                             rightHandle = if (trimMode) Modifier.pointerInput(layer.id, "rippleTail") {
                                 var orig = emptyList<Layer>()
                                 var acc = 0f
-                                detectHorizontalDragGestures(onDragStart = { orig = state.layers.toList(); acc = 0f }) { change, dx ->
+                                var playheadAt = 0L
+                                detectHorizontalDragGestures(
+                                    onDragStart = {
+                                        orig = state.layers.toList(); acc = 0f; playheadAt = engine.playhead
+                                        engine.pause(); engine.beginScrub(layer.id)
+                                    },
+                                    onDragEnd = { engine.endScrub() },
+                                    onDragCancel = { engine.endScrub() },
+                                ) { change, dx ->
                                     change.consume()
                                     acc += dx
-                                    state.rippleTrim(orig, layer.id, head = false, requestedMs = (acc / pxNow).toLong())
+                                    val o = orig.firstOrNull { it.id == layer.id } ?: return@detectHorizontalDragGestures
+                                    // snap the new end to things that stay put (not this clip, its
+                                    // audio, or the layers that ripple along after it)
+                                    val still = orig.filter { it.id != o.id && it.parentId != o.id && it.startMs < o.endMs }
+                                    val raw = (o.endMs + acc / pxNow).toLong()
+                                    val s = snapDelta(listOf(raw), emptySet(), playheadAt, still)
+                                    tick(s != 0L)
+                                    state.rippleTrim(orig, layer.id, head = false, requestedMs = raw + s - o.endMs)
+                                    state.find(layer.id)?.let { l -> engine.scrubTo(l, l.sourceInMs + l.durationMs - frameToMs(1, state.fps)) } // new last frame
                                 }
                             } else Modifier.pointerInput(layer.id) {
                                 var orig: Layer? = null
                                 var acc = 0f
+                                var playheadAt = 0L
                                 detectHorizontalDragGestures(
-                                    onDragStart = { orig = state.find(layer.id); acc = 0f },
+                                    onDragStart = {
+                                        orig = state.find(layer.id); acc = 0f; playheadAt = engine.playhead
+                                        if (orig?.kind == LayerKind.VIDEO) { engine.pause(); engine.beginScrub(layer.id) }
+                                    },
+                                    onDragEnd = { engine.endScrub() },
+                                    onDragCancel = { engine.endScrub() },
                                 ) { change, dx ->
                                     change.consume()
                                     acc += dx
                                     val o = orig ?: return@detectHorizontalDragGestures
                                     val raw = (o.endMs + acc / pxNow).toLong()
-                                    val s = snapDelta(listOf(raw), o.id)
+                                    val s = snapDelta(listOf(raw), setOf(o.id), playheadAt)
                                     tick(s != 0L)
                                     var dur = (snapToFrame(raw + s, state.fps) - o.startMs).coerceAtLeast(MIN_LEN_MS)
                                     if (o.kind == LayerKind.VIDEO) dur = dur.coerceAtMost(o.sourceDurationMs - o.sourceInMs)
                                     state.update(o.id) { it.copy(durationMs = dur) }
+                                    if (o.kind == LayerKind.VIDEO) state.find(o.id)?.let { l ->
+                                        engine.scrubTo(l, l.sourceInMs + l.durationMs - frameToMs(1, state.fps)) // new last frame
+                                    }
                                 }
                             },
                         )
@@ -456,6 +536,7 @@ private fun LayerRow(
     onLabelTap: () -> Unit,
     hasAudio: Boolean,
     trackWidth: Float,
+    rowH: androidx.compose.ui.unit.Dp,
     onLongPress: () -> Unit,
     onToggleVisible: () -> Unit,
     labelDrag: Modifier,
@@ -469,7 +550,7 @@ private fun LayerRow(
         LayerKind.TEXT -> Palette.Text
         LayerKind.AUDIO -> Palette.Audio
     }
-    Row(modifier.height(RowH).fillMaxWidth()) {
+    Row(modifier.height(rowH).fillMaxWidth()) {
         // ----- label -----
         Row(
             Modifier
@@ -484,7 +565,7 @@ private fun LayerRow(
             Box(Modifier.width(3.dp).fillMaxHeight().padding(vertical = 10.dp).background(color.copy(alpha = if (selected) 1f else 0.5f)))
             Box(
                 Modifier
-                    .size(36.dp)
+                    .size(minOf(36.dp, rowH))
                     .pointerInput(layer.id) { detectTapGestures { onToggleVisible() } },
                 contentAlignment = Alignment.Center,
             ) {

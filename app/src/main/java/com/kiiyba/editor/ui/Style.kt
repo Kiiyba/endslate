@@ -31,7 +31,7 @@ object Palette {
     val Audio = Color(0xFF3FA98C)
 }
 
-enum class Glyph { PLAY, PAUSE, ADD_VIDEO, ADD_TEXT, SPLIT, LAYER, EXPORT, TRASH, DUPLICATE, EYE, EYE_OFF, CLOSE, UNDO, REDO, NEW, GRID, MORE, MEDIA, MUSIC, SETTINGS, TRIM, COPY, PASTE }
+enum class Glyph { PLAY, PAUSE, ADD_VIDEO, ADD_TEXT, SPLIT, LAYER, EXPORT, TRASH, DUPLICATE, EYE, EYE_OFF, CLOSE, UNDO, REDO, NEW, GRID, MORE, MEDIA, MUSIC, SETTINGS, TRIM, COPY, PASTE, PLUS }
 
 /**
  * Hand-drawn line icons on a 24×24 grid. Drawing our own keeps the look consistent
@@ -109,11 +109,11 @@ fun GlyphIcon(g: Glyph, tint: Color = Palette.TextHi, size: Dp = 22.dp, modifier
                 rrect(4f, 4f, 7f, 7f, 1.8f); rrect(13f, 4f, 7f, 7f, 1.8f)
                 rrect(4f, 13f, 7f, 7f, 1.8f); rrect(13f, 13f, 7f, 7f, 1.8f)
             }
-            Glyph.TRIM -> { // [ | ]  edit-point brackets
-                path(9f to 5f, 5f to 5f, 5f to 19f, 9f to 19f)
-                path(15f to 5f, 19f to 5f, 19f to 19f, 15f to 19f)
-                line(12f, 3.5f, 12f, 20.5f)
+            Glyph.TRIM -> { // [ ]  trim brackets
+                path(10f to 4.5f, 5.5f to 4.5f, 5.5f to 19.5f, 10f to 19.5f)
+                path(14f to 4.5f, 18.5f to 4.5f, 18.5f to 19.5f, 14f to 19.5f)
             }
+            Glyph.PLUS -> { line(12f, 5f, 12f, 19f); line(5f, 12f, 19f, 12f) }
             Glyph.COPY -> { rrect(8f, 8f, 12f, 12f, 2f); path(16f to 5f, 16f to 4f, 4f to 4f, 4f to 16f, 5f to 16f) }
             Glyph.PASTE -> { // clipboard
                 rrect(5f, 5f, 14f, 16f, 2f)
