@@ -13,6 +13,7 @@ import com.kiiyba.editor.local
 import com.kiiyba.editor.nextKey
 import com.kiiyba.editor.prevKey
 import com.kiiyba.editor.track
+import com.kiiyba.editor.appliesTo
 import com.kiiyba.editor.fpsLabel
 import androidx.compose.runtime.mutableLongStateOf
 import kotlin.math.roundToInt
@@ -148,6 +149,7 @@ fun EditorScreen(
     DisposableEffect(Unit) { onDispose { engine.release() } }
 
     var panel by remember { mutableStateOf<Panel?>(null) }
+    var trimMode by remember { mutableStateOf(false) } // DaVinci-style ripple trims + slip
     var lastPanel by remember { mutableStateOf(Panel.LAYER) }
     var exportProgress by remember { mutableIntStateOf(-1) }
     var exportStage by remember { mutableStateOf("") }
@@ -265,7 +267,24 @@ fun EditorScreen(
                         state.deleteSelected() // undoable like everything else
                     }
                     RailButton(Glyph.LAYER, active = panel == Panel.LAYER) { openPanel(Panel.LAYER) }
-                    if (state.selectMode) {
+                    RailButton(Glyph.TRIM, active = trimMode) { trimMode = !trimMode }
+                    if (trimMode && !state.selectMode) {
+                        // Make the mode obvious: edges ripple, the middle slips. Tap to leave.
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                            Row(
+                                Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Palette.Text.copy(alpha = 0.18f))
+                                    .clickable { trimMode = false }
+                                    .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Trim mode", color = Palette.Text, fontSize = 13.sp)
+                                Spacer(Modifier.width(6.dp))
+                                GlyphIcon(Glyph.CLOSE, tint = Palette.Text, size = 14.dp)
+                            }
+                        }
+                    } else if (state.selectMode) {
                         // Select mode: show how many are selected; ✕ leaves select mode.
                         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                             Row(
@@ -302,6 +321,7 @@ fun EditorScreen(
                     state, engine, Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(12.dp)),
                     onTapOutsidePanel = { panel = null },
                     onOpenLayer = { panel = Panel.LAYER; lastPanel = Panel.LAYER },
+                    trimMode = trimMode,
                 )
             }
 
@@ -485,7 +505,93 @@ private fun LayerPanel(state: EditorState, engine: PreviewEngine, onClose: () ->
             PanelAction(Glyph.DUPLICATE, "Duplicate") { state.duplicateSelected() }
             PanelAction(Glyph.TRASH, "Delete") { state.deleteSelected() }
         }
+        Spacer(Modifier.height(8.dp))
+        // Copy this layer's properties; paste them onto the selected layer(s) with a checklist.
+        var pasting by remember { mutableStateOf(false) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PanelAction(Glyph.COPY, "Copy props") { state.copyProps(layer.id) }
+            if (state.clipboard != null) PanelAction(Glyph.PASTE, "Paste props") { pasting = true }
+        }
+        state.clipboard?.let { c ->
+            Spacer(Modifier.height(6.dp))
+            Text("Copied from ${c.fromName}", color = Palette.TextLo, fontSize = 11.sp)
+        }
+        if (pasting) PasteDialog(state, onDismiss = { pasting = false })
     }
+}
+
+/**
+ * Paste attributes, Resolve-style: tick which properties to apply to the selected layer(s).
+ * Keyframes come along; their timing can be kept as copied or stretched to each layer's length.
+ */
+@Composable
+private fun PasteDialog(state: EditorState, onDismiss: () -> Unit) {
+    val c = state.clipboard ?: return
+    val kinds = state.selection.mapNotNull { state.find(it)?.kind }.toSet()
+    val offered = c.tracks.keys.filter { p -> kinds.any { p.appliesTo(it) } }
+    var chosen by remember { mutableStateOf(offered.toSet()) }
+    var stretch by remember { mutableStateOf(false) }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Palette.Surface,
+        title = {
+            Text(
+                "Paste onto ${state.selection.size} layer${if (state.selection.size == 1) "" else "s"}",
+                color = Palette.TextHi, fontSize = 16.sp,
+            )
+        },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (offered.isEmpty()) {
+                    Text("Nothing copied applies to the selected layers.", color = Palette.TextLo, fontSize = 13.sp)
+                }
+                offered.forEach { p ->
+                    val on = p in chosen
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                            .clickable { chosen = if (on) chosen - p else chosen + p }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        androidx.compose.material3.Checkbox(
+                            checked = on, onCheckedChange = { chosen = if (on) chosen - p else chosen + p },
+                            colors = androidx.compose.material3.CheckboxDefaults.colors(
+                                checkedColor = Palette.Accent, uncheckedColor = Palette.TextLo, checkmarkColor = Palette.Bg,
+                            ),
+                        )
+                        Text(p.label, color = Palette.TextHi, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        if (c.tracks[p]?.animated == true) {
+                            Text("${c.tracks[p]!!.keys.size} keys", color = Palette.Accent, fontSize = 11.sp)
+                        }
+                    }
+                }
+                if (c.tracks.values.any { it.animated }) {
+                    Spacer(Modifier.height(10.dp))
+                    Label("Keyframe timing")
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(false to "Keep timing", true to "Stretch to fit").forEach { (v, label) ->
+                            val on = stretch == v
+                            Text(
+                                label, color = if (on) Palette.Bg else Palette.TextHi, fontSize = 12.sp,
+                                modifier = Modifier.clip(RoundedCornerShape(10.dp))
+                                    .background(if (on) Palette.Accent else Palette.SurfaceHi)
+                                    .clickable { stretch = v }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(
+                enabled = chosen.isNotEmpty(),
+                onClick = { state.pasteProps(chosen, stretch); onDismiss() },
+            ) { Text("Paste", color = if (chosen.isNotEmpty()) Palette.Accent else Palette.Line) }
+        },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel", color = Palette.TextLo) } },
+    )
 }
 
 /**

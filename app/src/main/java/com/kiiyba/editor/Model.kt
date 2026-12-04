@@ -488,6 +488,145 @@ class EditorState(initial: Project = Project()) {
         commit()
     }
 
+    // ---------- trim mode (DaVinci-style) ----------
+    //
+    // Drags in trim mode work from a snapshot taken when the finger went down ([orig]), so
+    // each frame of the drag is recomputed cleanly from where things started.
+
+    /** A clip's attached audio that's still in step with it (same start, same source point). */
+    private fun syncedChildren(orig: List<Layer>, l: Layer): List<Layer> {
+        val tol = frameToMs(1, fps)
+        return orig.filter {
+            it.parentId == l.id && kotlin.math.abs(it.startMs - l.startMs) <= tol &&
+                kotlin.math.abs(it.sourceInMs - l.sourceInMs) <= tol
+        }
+    }
+
+    /**
+     * Ripple trim. TAIL: drag the end out/in and every layer that starts at or after the old
+     * end moves by the same amount. HEAD: drag the start in/out; the clip stays where it starts
+     * (its first frame changes) and everything after it is pulled in / pushed out. Either way
+     * no gap is left. Layers that span the edit point aren't touched. The clip's in-step audio
+     * is trimmed with it. Returns the change actually applied (after limits), in ms.
+     */
+    fun rippleTrim(orig: List<Layer>, id: Long, head: Boolean, requestedMs: Long): Long {
+        val l = orig.firstOrNull { it.id == id } ?: return 0
+        val kids = syncedChildren(orig, l)
+        val sourced = l.uri != null
+        val minLen = frameToMs(3, fps)
+        var d = snapToFrame(requestedMs, fps)
+        if (!head) { // tail: d = how much longer
+            d = d.coerceAtLeast(minLen - l.durationMs)
+            if (sourced) d = d.coerceAtMost(l.sourceDurationMs - l.sourceInMs - l.durationMs)
+            for (k in kids) d = d.coerceAtMost(k.sourceDurationMs - k.sourceInMs - k.durationMs)
+        } else { // head: d = how many ms of the start are cut off (negative = more shown)
+            d = d.coerceAtMost(l.durationMs - minLen)
+            if (sourced) d = d.coerceAtLeast(-l.sourceInMs)
+            for (k in kids) d = d.coerceAtLeast(-k.sourceInMs)
+        }
+        val pivot = l.endMs
+        val shift = if (head) -d else d
+        val trimmedIds = setOf(l.id) + kids.map { it.id }
+        val result = orig.map { x ->
+            when {
+                x.id in trimmedIds ->
+                    if (head) x.copy(sourceInMs = x.sourceInMs + d, durationMs = x.durationMs - d)
+                    else x.copy(durationMs = x.durationMs + d)
+                x.startMs >= pivot -> x.copy(startMs = (x.startMs + shift).coerceAtLeast(0))
+                else -> x // before the edit, or spanning it: untouched
+            }
+        }
+        applyList(result)
+        return d
+    }
+
+    /**
+     * Slip: the clip stays put (same place, same length) but shows an earlier/later part of
+     * its source. Its in-step audio slips with it. [deltaMs] > 0 shows later frames.
+     */
+    fun slip(orig: List<Layer>, id: Long, deltaMs: Long) {
+        val l = orig.firstOrNull { it.id == id } ?: return
+        if (l.uri == null) return
+        val kids = syncedChildren(orig, l)
+        var d = snapToFrame(deltaMs, fps)
+        for (x in kids + l) d = d.coerceIn(-x.sourceInMs, x.sourceDurationMs - x.durationMs - x.sourceInMs)
+        val ids = setOf(l.id) + kids.map { it.id }
+        applyList(orig.map { if (it.id in ids) it.copy(sourceInMs = it.sourceInMs + d) else it })
+    }
+
+    /** Swap in [result] (same layers, same order), touching only what changed. */
+    private fun applyList(result: List<Layer>) {
+        if (result.size != layers.size || result.indices.any { result[it].id != layers[it].id }) {
+            layers.clear(); layers.addAll(result); return
+        }
+        for (i in result.indices) if (layers[i] != result[i]) layers[i] = result[i]
+    }
+
+    // ---------- replace clip ----------
+
+    /**
+     * Swap the selected layer's source for a pool item, keeping everything else: place in the
+     * timeline, length in frames, transforms, keyframes, row, name. The new source starts at
+     * the pool item's In point; if it's too short to fill the length, the layer is shortened.
+     * A clip's attached audio becomes the new source's sound (or goes, if it has none).
+     */
+    fun replace(layerId: Long, mediaId: Long): Boolean {
+        val target = find(layerId) ?: return false
+        val m = media.firstOrNull { it.id == mediaId } ?: return false
+        val kind = if (m.kind == MediaKind.VIDEO) LayerKind.VIDEO else LayerKind.AUDIO
+        if (target.kind != kind) return false
+        val available = m.durationMs - m.inMs
+        val len = minOf(target.durationMs, frameToMs((available * fps / 1000.0).toLong(), fps)).coerceAtLeast(100)
+        update(layerId) { it.copy(uri = m.uri, sourceInMs = m.inMs, sourceDurationMs = m.durationMs, durationMs = len) }
+        if (kind == LayerKind.VIDEO) {
+            val kids = children(layerId)
+            if (!m.hasAudio) {
+                layers.removeAll { it.parentId == layerId }
+            } else if (kids.isEmpty()) {
+                val v = find(layerId)!!
+                layers.add(v.copy(id = nextId++, kind = LayerKind.AUDIO, name = v.name + " audio", parentId = v.id, tracks = emptyMap(), audioOpen = false))
+            } else {
+                for (k in kids) update(k.id) { it.copy(uri = m.uri, sourceInMs = m.inMs, sourceDurationMs = m.durationMs, startMs = target.startMs, durationMs = len) }
+            }
+        }
+        commit()
+        return true
+    }
+
+    // ---------- copy / paste layer properties ----------
+
+    /** What Copy took: every property track of one layer (keyframes included). */
+    data class PropClipboard(val tracks: Map<Prop, Track>, val durationMs: Long, val fromName: String)
+
+    var clipboard by mutableStateOf<PropClipboard?>(null)
+        private set
+
+    fun copyProps(id: Long) {
+        val l = find(id) ?: return
+        // every prop that applies to this kind of layer, including ones left at their default
+        val tracks = Prop.entries.filter { it.appliesTo(l.kind) }.associateWith { l.track(it) }
+        clipboard = PropClipboard(tracks, l.durationMs, l.name)
+    }
+
+    /**
+     * Paste the chosen properties onto every selected layer (where they apply).
+     * [stretch]: keyframe timing is scaled to each layer's length; otherwise kept as copied.
+     */
+    fun pasteProps(props: Set<Prop>, stretch: Boolean) {
+        val c = clipboard ?: return
+        for (id in selection.toList()) update(id) { l ->
+            var tracks = l.tracks
+            for (p in props) {
+                val tr = c.tracks[p] ?: continue
+                if (!p.appliesTo(l.kind)) continue
+                val k = if (stretch && c.durationMs > 0) l.durationMs.toDouble() / c.durationMs else 1.0
+                tracks = tracks + (p to tr.copy(keys = tr.keys.map { it.copy(t = kotlin.math.round(it.t * k).toLong()) }))
+            }
+            l.copy(tracks = tracks)
+        }
+        commit()
+    }
+
     /** Show/hide a clip's audio row. */
     fun toggleAudioOpen(id: Long) {
         update(id) { it.copy(audioOpen = !it.audioOpen) }

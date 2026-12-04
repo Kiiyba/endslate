@@ -228,9 +228,28 @@ private fun Viewer(state: EditorState, engine: PreviewEngine, m: MediaRef) {
         Chip("Overwrite", Modifier.weight(1f), strong = true) {
             player.pause(); state.place(m.id, engine.playhead, EditMode.OVERWRITE)
         }
+    }
+    Spacer(Modifier.height(6.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         // Add: drop it at the playhead on its own row, touching nothing else.
-        Chip("Add", Modifier.weight(0.8f), strong = true) {
+        Chip("Add", Modifier.weight(1f), strong = true) {
             player.pause(); state.place(m.id, engine.playhead, EditMode.ADD)
+        }
+        // Replace: swap the selected layer's source, keeping its place, length, transforms, keyframes.
+        val target = state.selected?.takeIf {
+            it.kind == (if (m.kind == MediaKind.VIDEO) com.kiiyba.editor.LayerKind.VIDEO else com.kiiyba.editor.LayerKind.AUDIO)
+        }
+        Chip("Replace", Modifier.weight(1f), strong = target != null) {
+            if (target == null) {
+                android.widget.Toast.makeText(context, "Select a ${if (m.kind == MediaKind.VIDEO) "clip" else "sound"} in the timeline to replace", android.widget.Toast.LENGTH_SHORT).show()
+            } else {
+                player.pause()
+                val before = target.durationMs
+                state.replace(target.id, m.id)
+                if ((state.find(target.id)?.durationMs ?: before) < before) {
+                    android.widget.Toast.makeText(context, "New source was shorter, so the clip was shortened", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 }

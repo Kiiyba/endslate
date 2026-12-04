@@ -96,6 +96,7 @@ fun Timeline(
     engine: PreviewEngine,
     modifier: Modifier = Modifier,
     onTapOutsidePanel: () -> Unit = {},   // single taps on layers / empty space
+    trimMode: Boolean = false,             // DaVinci-style: edges ripple, middle slips
     onOpenLayer: () -> Unit = {},          // double tap on a layer
 ) {
     // Double-tap detection done by hand so a single tap selects instantly
@@ -273,6 +274,7 @@ fun Timeline(
                             layer = layer,
                             index = index,
                             selected = state.isSelected(layer.id),
+                            trimMode = trimMode,
                             onLongPress = {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 state.enterSelectMode(layer.id)
@@ -312,7 +314,19 @@ fun Timeline(
                                     }
                                 }
                             },
-                            barDrag = Modifier.pointerInput(layer.id) {
+                            barDrag = if (trimMode) Modifier.pointerInput(layer.id, "slip") {
+                                // Trim mode: slide the middle to SLIP (same place, different frames).
+                                var orig = emptyList<Layer>()
+                                var acc = 0f
+                                detectHorizontalDragGestures(
+                                    onDragStart = { state.selectedId = layer.id; orig = state.layers.toList(); acc = 0f },
+                                ) { change, dx ->
+                                    change.consume()
+                                    acc += dx
+                                    // finger right = the picture moves right = earlier frames come into view
+                                    state.slip(orig, layer.id, -(acc / pxNow).toLong())
+                                }
+                            } else Modifier.pointerInput(layer.id) {
                                 var origStart = 0L
                                 var group = emptyMap<Long, Long>()
                                 var acc = 0f
@@ -335,7 +349,15 @@ fun Timeline(
                                     state.moveGroup(group, snapToFrame(max(0L, raw + s), state.fps) - origStart)
                                 }
                             },
-                            leftHandle = Modifier.pointerInput(layer.id) {
+                            leftHandle = if (trimMode) Modifier.pointerInput(layer.id, "rippleHead") {
+                                var orig = emptyList<Layer>()
+                                var acc = 0f
+                                detectHorizontalDragGestures(onDragStart = { orig = state.layers.toList(); acc = 0f }) { change, dx ->
+                                    change.consume()
+                                    acc += dx
+                                    state.rippleTrim(orig, layer.id, head = true, requestedMs = (acc / pxNow).toLong())
+                                }
+                            } else Modifier.pointerInput(layer.id) {
                                 var orig: Layer? = null
                                 var acc = 0f
                                 detectHorizontalDragGestures(
@@ -364,7 +386,15 @@ fun Timeline(
                                     if (o.kind == LayerKind.VIDEO) { engine.pause(); engine.seek(o.startMs + delta) }
                                 }
                             },
-                            rightHandle = Modifier.pointerInput(layer.id) {
+                            rightHandle = if (trimMode) Modifier.pointerInput(layer.id, "rippleTail") {
+                                var orig = emptyList<Layer>()
+                                var acc = 0f
+                                detectHorizontalDragGestures(onDragStart = { orig = state.layers.toList(); acc = 0f }) { change, dx ->
+                                    change.consume()
+                                    acc += dx
+                                    state.rippleTrim(orig, layer.id, head = false, requestedMs = (acc / pxNow).toLong())
+                                }
+                            } else Modifier.pointerInput(layer.id) {
                                 var orig: Layer? = null
                                 var acc = 0f
                                 detectHorizontalDragGestures(
@@ -410,6 +440,7 @@ private fun LayerRow(
     px: Float,
     scrollX: Float,
     modifier: Modifier,
+    trimMode: Boolean,
     onSelect: () -> Unit,
     onLabelTap: () -> Unit,
     hasAudio: Boolean,
@@ -511,8 +542,8 @@ private fun LayerRow(
                     }
                 }
                 if (selected) {
-                    Handle(leftHandle.align(Alignment.CenterStart))
-                    Handle(rightHandle.align(Alignment.CenterEnd))
+                    Handle(leftHandle.align(Alignment.CenterStart), trimMode)
+                    Handle(rightHandle.align(Alignment.CenterEnd), trimMode)
                 }
             }
         }
@@ -520,9 +551,11 @@ private fun LayerRow(
 }
 
 @Composable
-private fun Handle(modifier: Modifier) {
-    Box(modifier.width(16.dp).fillMaxHeight().background(Color.White.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
-        Box(Modifier.width(2.dp).height(14.dp).clip(RoundedCornerShape(1.dp)).background(Color.White))
+private fun Handle(modifier: Modifier, trimMode: Boolean = false) {
+    // Trim mode handles are amber: they ripple (everything after moves with them).
+    val c = if (trimMode) Palette.Text else Color.White
+    Box(modifier.width(16.dp).fillMaxHeight().background(c.copy(alpha = if (trimMode) 0.35f else 0.18f)), contentAlignment = Alignment.Center) {
+        Box(Modifier.width(2.dp).height(14.dp).clip(RoundedCornerShape(1.dp)).background(c))
     }
 }
 

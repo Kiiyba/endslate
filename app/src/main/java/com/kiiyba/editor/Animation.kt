@@ -19,6 +19,13 @@ enum class Prop(val key: String, val default: Float, val label: String) {
     VOLUME("volume", 1f, "Volume"),        // 1 = as recorded, 0 = silent
 }
 
+/** Which kinds of layer a property means something for. */
+fun Prop.appliesTo(kind: LayerKind): Boolean = when (this) {
+    Prop.VOLUME -> kind == LayerKind.AUDIO
+    Prop.TEXT_SIZE -> kind == LayerKind.TEXT
+    else -> kind != LayerKind.AUDIO
+}
+
 /** How the value travels from this keyframe to the next. */
 enum class Ease { SMOOTH, LINEAR, HOLD }
 
