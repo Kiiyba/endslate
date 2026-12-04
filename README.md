@@ -28,6 +28,12 @@ Layers store their position and size as fractions of the frame (0–1), not as p
 
 ## Roadmap
 
+**Next (decided):**
+- **Trim mode** (toolbar toggle, DaVinci-style). Dragging a tail out pushes every layer after it, and dragging a head in pulls them back, so no gaps are left. Sliding the middle of a clip slips it (same place and length, different source frames). Layers spanning the edit point stay untouched.
+- **Replace clip** (media pool). Swaps the source and keeps position, frame count, transforms, keyframes and everything else. If the new source is too short, it fills what it can and the clip shortens.
+- **Copy / paste layer properties.** Paste opens a checklist (Resolve-style) and works onto multiple layers. Keyframes come along.
+
+**Later:**
 1. **Full-screen preview:** double-tap the preview. Vertical edits rotate to fill the screen; horizontal edits stay horizontal.
 2. **Drag from the media pool** straight onto the timeline (same as Add).
 4. **Transform tools:** corner pin, skew, flip, uniform and non-uniform scale. Every new parameter is keyframeable by default.

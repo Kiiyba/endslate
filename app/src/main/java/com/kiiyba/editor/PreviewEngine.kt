@@ -36,6 +36,11 @@ class PreviewEngine(context: Context) {
         const val MAX_PLAYERS = 4
         const val MAX_AUDIO = 6
         private const val LOOKAHEAD_MS = 1500L
+        private const val WAIT_MS = 600L
+
+        /** Playback speed that pulls a player back in step: up to ±5 %, none if within ~1 frame. */
+        fun driftSpeed(driftMs: Long): Float =
+            if (abs(driftMs) < 30) 1f else (1f - driftMs / 1000f).coerceIn(0.95f, 1.05f)
 
         @androidx.compose.runtime.Composable
         fun remember(): PreviewEngine {
@@ -62,6 +67,9 @@ class PreviewEngine(context: Context) {
         val slotReady = MutableList(count) { false }.toMutableStateList()
         private val loaded = arrayOfNulls<Key>(count)
         private val lastCorrection = LongArray(count)
+        private val speed = FloatArray(count) { 1f }
+        /** Set when a player had to load a clip from cold (so the clock may wait for it). */
+        var loadedFromCold = false
         var layers: List<Layer> = emptyList()
 
         init {
@@ -119,6 +127,7 @@ class PreviewEngine(context: Context) {
                     offsetMs,
                 )
                 p.prepare()
+                loadedFromCold = true
                 loaded[k] = key
                 slotReady[k] = false // video: hidden until it has drawn this clip
             } else if (forceSeek && abs(p.currentPosition - offsetMs) > 60) {
@@ -141,10 +150,17 @@ class PreviewEngine(context: Context) {
                 val expected = t - l.startMs
                 if (audioOnly) p.volume = l.value(Prop.VOLUME, expected).coerceIn(0f, 1f)
                 if (p.isPlaying) {
+                    val drift = p.currentPosition - expected // + = player ahead of the clock
                     val now = android.os.SystemClock.uptimeMillis()
-                    if (abs(p.currentPosition - expected) > 120 && now - lastCorrection[k] > 700) {
+                    if (abs(drift) > 600 && now - lastCorrection[k] > 2000) {
+                        // Way off: jump. (A jump on 4K footage means decoding from the last
+                        // keyframe, which is slow, so it's a last resort.)
                         lastCorrection[k] = now
                         p.seekTo(expected.coerceAtLeast(0))
+                    } else {
+                        // Slightly off: play a touch faster/slower until it's back in step.
+                        val want = driftSpeed(drift)
+                        if (want != speed[k]) { speed[k] = want; p.setPlaybackSpeed(want) }
                     }
                 }
             }
@@ -176,7 +192,17 @@ class PreviewEngine(context: Context) {
     var playhead by mutableLongStateOf(0L); private set
     var playing by mutableStateOf(false); private set
     var totalMs by mutableLongStateOf(0L); private set
-    private var waitedMs = 0L
+    /**
+     * How long the clock may still wait for loading players. Topped up once per EVENT
+     * (play, seek, a clip loaded from cold), never per frame: a player that keeps
+     * re-loading must not stall the clock over and over (that made playback crawl).
+     */
+    private var waitBudgetMs = 0L
+
+    private fun topUpWait() {
+        if (video.loadedFromCold || audio.loadedFromCold) waitBudgetMs = WAIT_MS
+        video.loadedFromCold = false; audio.loadedFromCold = false
+    }
 
     /** Called whenever the edit changes. [layers] in row order (top first). */
     fun setLayers(layers: List<Layer>) {
@@ -205,8 +231,9 @@ class PreviewEngine(context: Context) {
         if (totalMs <= 0) return
         if (clock >= totalMs - 40) clock = 0.0
         playing = true
-        waitedMs = 0
         arrange(seeking = true)
+        waitBudgetMs = WAIT_MS // starting: let everything on screen get ready together
+        video.loadedFromCold = false; audio.loadedFromCold = false
     }
 
     fun pause() {
@@ -221,8 +248,9 @@ class PreviewEngine(context: Context) {
         val dt = deltaMs.coerceIn(0, 100) // a stalled frame mustn't fling the clock forward
 
         // Wait (briefly) for anything on screen/in the mix that's still loading.
-        if ((video.isLoading() || audio.isLoading()) && waitedMs < 600) { waitedMs += dt; return }
-        waitedMs = 0
+        topUpWait()
+        if ((video.isLoading() || audio.isLoading()) && waitBudgetMs > 0) { waitBudgetMs -= dt; return }
+        waitBudgetMs = 0
 
         val before = clock.toLong()
         clock += dt

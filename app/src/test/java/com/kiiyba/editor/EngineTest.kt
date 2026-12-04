@@ -54,6 +54,15 @@ class EngineTest {
     }
 
     @Test
+    fun longPlaybackKeepsRealTime() {
+        val e = engineFor(0L to 20_000L)
+        e.play()
+        repeat(600) { e.tick(16) } // 9.6 s of screen frames
+        assertEquals(snapToFrame(9_600, 30f), e.playhead)
+        e.release()
+    }
+
+    @Test
     fun pauseStopsTheClock() {
         val e = engineFor(0L to 3000L)
         e.play(); repeat(10) { e.tick(16) }
@@ -62,5 +71,15 @@ class EngineTest {
         repeat(30) { e.tick(16) }
         assertEquals(at, e.playhead)
         e.release()
+    }
+}
+
+class DriftTest {
+    @org.junit.Test
+    fun driftIsCorrectedGentlyBySpeed() {
+        org.junit.Assert.assertEquals(1f, PreviewEngine.driftSpeed(10), 0f)      // within a frame: leave it
+        org.junit.Assert.assertEquals(0.95f, PreviewEngine.driftSpeed(300), 1e-4f) // ahead: slow down, at most 5 %
+        org.junit.Assert.assertEquals(1.05f, PreviewEngine.driftSpeed(-300), 1e-4f) // behind: speed up
+        org.junit.Assert.assertEquals(0.96f, PreviewEngine.driftSpeed(40), 1e-4f)
     }
 }
