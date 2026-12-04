@@ -43,12 +43,13 @@ class EditorScreenTest {
             rule.mainClock.advanceTimeBy(100)
             rule.onRoot().performTouchInput {
                 val dp = density
-                val tlW = width * 2f / 3f
+                val rail = 46 * dp // vertical toolbar on the left
+                val tlW = (width - rail - 14 * dp) * (1f - 0.33f) // divider 14dp, preview 33 %
                 val labelW = 116 * dp
-                val rowY = (56 + 30 + 46 * row + 23) * dp // toolbar (56dp) is above the timeline
+                val rowY = (30 + 46 * row + 23) * dp // timeline starts at the top now
                 val px = (tlW - labelW) / (state.totalMs * 1.12f)
-                val left = labelW + clip.startMs * px + 4 * dp
-                val right = labelW + clip.endMs * px - 4 * dp
+                val left = rail + labelW + clip.startMs * px + 4 * dp
+                val right = rail + labelW + clip.endMs * px - 4 * dp
                 swipe(Offset(right, rowY), Offset(right - 60 * dp, rowY), 300)
                 swipe(Offset(left, rowY), Offset(left + 40 * dp, rowY), 300)
             }

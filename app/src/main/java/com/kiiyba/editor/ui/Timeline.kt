@@ -97,6 +97,7 @@ fun Timeline(
     modifier: Modifier = Modifier,
     onTapOutsidePanel: () -> Unit = {},   // single taps on layers / empty space
     trimMode: Boolean = false,             // DaVinci-style: edges ripple, middle slips
+    header: (@Composable () -> Unit)? = null, // top-left corner (default: the timecode)
     onOpenLayer: () -> Unit = {},          // double tap on a layer
 ) {
     // Double-tap detection done by hand so a single tap selects instantly
@@ -189,7 +190,7 @@ fun Timeline(
                     Modifier.width(LabelW).fillMaxHeight().background(Palette.Surface),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    PlayheadClock(state, engine, Modifier.padding(start = 12.dp))
+                    if (header != null) header() else PlayheadClock(state, engine, Modifier.padding(start = 12.dp))
                 }
                 Ruler(
                     px = px, scrollX = scrollX, fps = state.fps,

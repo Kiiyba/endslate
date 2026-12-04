@@ -65,7 +65,7 @@ import kotlin.math.roundToInt
 @UnstableApi
 @Composable
 fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = Modifier) {
-    Column(modifier.padding(start = 4.dp, end = 12.dp, top = 12.dp, bottom = 10.dp)) {
+    Column(modifier.padding(start = 2.dp, end = 6.dp, top = 6.dp, bottom = 4.dp)) { // the frame gets nearly all the space
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             BoxWithConstraints(
                 Modifier
@@ -148,20 +148,19 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
             }
         }
 
-        Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Spacer(Modifier.height(4.dp))
+        // One plain line: timecode · 1080p · play, all the same small size.
+        Row(Modifier.fillMaxWidth().height(24.dp), verticalAlignment = Alignment.CenterVertically) {
             PlayTime(state, engine, Modifier.weight(1f))
             ResolutionChip()
-            Spacer(Modifier.width(8.dp))
             Box(
                 Modifier
-                    .size(40.dp)
+                    .size(28.dp)
                     .clip(CircleShape)
-                    .background(Palette.SurfaceHi)
                     .pointerInput(Unit) { detectTapGestures { engine.toggle() } },
                 contentAlignment = Alignment.Center,
             ) {
-                GlyphIcon(if (engine.playing) Glyph.PAUSE else Glyph.PLAY, size = 18.dp)
+                GlyphIcon(if (engine.playing) Glyph.PAUSE else Glyph.PLAY, tint = Palette.TextLo, size = 14.dp)
             }
         }
     }
@@ -180,12 +179,11 @@ private fun ResolutionChip() {
     val on = Proxies.useProxies
     Text(
         if (making != null && on) "1080p · ${making.progress}%" else if (on) "1080p" else "Full",
-        color = if (on) Palette.Accent else Palette.TextLo, fontSize = 11.sp,
+        color = if (on) Palette.Accent else Palette.TextLo, fontSize = 12.sp,
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (on) Palette.Accent.copy(alpha = 0.15f) else Palette.SurfaceHi)
+            .clip(RoundedCornerShape(6.dp))
             .clickable { Proxies.setUseProxies(context, !on) }
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 6.dp, vertical = 2.dp),
     )
 }
 

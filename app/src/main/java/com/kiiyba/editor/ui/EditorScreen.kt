@@ -1,6 +1,9 @@
 package com.kiiyba.editor.ui
 
 import android.content.Intent
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.geometry.Offset
@@ -36,6 +39,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -226,109 +230,99 @@ fun EditorScreen(
         if (panel != null) lastPanel = panel!!
     }
 
+    // Preview width, as a share of the space right of the rail (drag the divider; remembered).
+    val layoutPrefs = remember { context.getSharedPreferences("layout", android.content.Context.MODE_PRIVATE) }
+    var previewFrac by remember { mutableFloatStateOf(layoutPrefs.getFloat("previewFraction", 0.33f)) }
+
     Row(
         Modifier
             .fillMaxSize()
             .background(Palette.Bg)
             .safeDrawingPadding()
     ) {
-        Box(Modifier.weight(2f).fillMaxHeight()) {
-            Column(Modifier.fillMaxSize()) {
-                // ---------- Toolbar ----------
-                Row(
-                    Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    RailButton(Glyph.GRID) { engine.pause(); onOpenProjects() }
-                    ToolbarDivider()
-                    // Media pool: import video/audio, view, set in/out, insert/overwrite.
-                    RailButton(Glyph.MEDIA, active = panel == Panel.POOL) { engine.pause(); openPanel(Panel.POOL) }
-                    RailButton(Glyph.ADD_TEXT) {
-                        engine.pause()
-                        state.addText(engine.playhead)
-                        panel = Panel.LAYER; lastPanel = Panel.LAYER
-                    }
-                    ToolbarDivider()
-                    // These act on every selected layer (one, or many in select mode).
-                    val anySelected = state.selection.isNotEmpty()
-                    RailButton(Glyph.SPLIT, enabled = anySelected) {
-                        panel = null
-                        if (!state.splitSelected(engine.playhead)) {
-                            Toast.makeText(context, "Move the playhead over a selected layer", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    RailButton(Glyph.DUPLICATE, enabled = anySelected) {
-                        panel = null
-                        state.duplicateSelected()
-                    }
-                    RailButton(Glyph.TRASH, enabled = anySelected) {
-                        panel = null
-                        state.deleteSelected() // undoable like everything else
-                    }
-                    RailButton(Glyph.LAYER, active = panel == Panel.LAYER) { openPanel(Panel.LAYER) }
-                    RailButton(Glyph.TRIM, active = trimMode) { trimMode = !trimMode }
-                    if (trimMode && !state.selectMode) {
-                        // Make the mode obvious: edges ripple, the middle slips. Tap to leave.
-                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                            Row(
-                                Modifier
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(Palette.Text.copy(alpha = 0.18f))
-                                    .clickable { trimMode = false }
-                                    .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text("Trim mode", color = Palette.Text, fontSize = 13.sp)
-                                Spacer(Modifier.width(6.dp))
-                                GlyphIcon(Glyph.CLOSE, tint = Palette.Text, size = 14.dp)
-                            }
-                        }
-                    } else if (state.selectMode) {
-                        // Select mode: show how many are selected; ✕ leaves select mode.
-                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                            Row(
-                                Modifier
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(Palette.Accent.copy(alpha = 0.18f))
-                                    .clickable { state.clearSelection() }
-                                    .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text("${state.selection.size} selected", color = Palette.Accent, fontSize = 13.sp)
-                                Spacer(Modifier.width(6.dp))
-                                GlyphIcon(Glyph.CLOSE, tint = Palette.Accent, size = 14.dp)
-                            }
-                        }
-                    } else {
-                        Text(
-                            projectName,
-                            color = Palette.TextLo, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { renaming = true }
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
-                        )
-                    }
-                    RailButton(Glyph.UNDO, enabled = state.canUndo || state.hasPendingChanges) { engine.pause(); state.undo() }
-                    RailButton(Glyph.REDO, enabled = state.canRedo) { engine.pause(); state.redo() }
-                    ToolbarDivider()
-                    RailButton(Glyph.EXPORT, active = panel == Panel.EXPORT, accent = true) { openPanel(Panel.EXPORT) }
+        // ---------- Rail (vertical toolbar) ----------
+        Column(
+            Modifier.width(RAIL_W).fillMaxHeight().padding(vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            RailButton(Glyph.GRID) { engine.pause(); onOpenProjects() }
+            RailDivider()
+            // Media pool: import video/audio, view, set in/out, insert/overwrite.
+            RailButton(Glyph.MEDIA, active = panel == Panel.POOL) { engine.pause(); openPanel(Panel.POOL) }
+            RailButton(Glyph.ADD_TEXT) {
+                engine.pause()
+                state.addText(engine.playhead)
+                panel = Panel.LAYER; lastPanel = Panel.LAYER
+            }
+            RailDivider()
+            // These act on every selected layer (one, or many in select mode).
+            val anySelected = state.selection.isNotEmpty()
+            RailButton(Glyph.SPLIT, enabled = anySelected) {
+                panel = null
+                if (!state.splitSelected(engine.playhead)) {
+                    Toast.makeText(context, "Move the playhead over a selected layer", Toast.LENGTH_SHORT).show()
                 }
+            }
+            RailButton(Glyph.DUPLICATE, enabled = anySelected) { panel = null; state.duplicateSelected() }
+            RailButton(Glyph.TRASH, enabled = anySelected) { panel = null; state.deleteSelected() }
+            RailDivider()
+            RailButton(Glyph.LAYER, active = panel == Panel.LAYER) { openPanel(Panel.LAYER) }
+            RailButton(Glyph.TRIM, active = trimMode) { trimMode = !trimMode }
+            Spacer(Modifier.weight(1f))
+            RailButton(Glyph.UNDO, enabled = state.canUndo || state.hasPendingChanges) { engine.pause(); state.undo() }
+            RailButton(Glyph.REDO, enabled = state.canRedo) { engine.pause(); state.redo() }
+            RailDivider()
+            RailButton(Glyph.EXPORT, active = panel == Panel.EXPORT, accent = true) { openPanel(Panel.EXPORT) }
+        }
+
+        BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
+            val totalW = constraints.maxWidth.toFloat()
+            Row(Modifier.fillMaxSize()) {
                 Timeline(
-                    state, engine, Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(12.dp)),
+                    state, engine,
+                    Modifier.weight(1f - previewFrac).fillMaxHeight().clip(RoundedCornerShape(12.dp)),
                     onTapOutsidePanel = { panel = null },
                     onOpenLayer = { panel = Panel.LAYER; lastPanel = Panel.LAYER },
                     trimMode = trimMode,
+                    // top-left corner: the mode you're in, or the project name (tap to rename)
+                    header = {
+                        when {
+                            trimMode && !state.selectMode -> ModeChip("Trim mode", Palette.Text) { trimMode = false }
+                            state.selectMode -> ModeChip("${state.selection.size} selected", Palette.Accent) { state.clearSelection() }
+                            else -> Text(
+                                projectName, color = Palette.TextLo, fontSize = 12.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 6.dp).clip(RoundedCornerShape(6.dp))
+                                    .clickable { renaming = true }.padding(horizontal = 6.dp, vertical = 6.dp),
+                            )
+                        }
+                    },
                 )
+                // ---------- Divider: drag to resize the preview ----------
+                Box(
+                    Modifier
+                        .width(14.dp)
+                        .fillMaxHeight()
+                        .pointerInput(totalW) {
+                            detectHorizontalDragGestures(
+                                onDragEnd = { layoutPrefs.edit().putFloat("previewFraction", previewFrac).apply() },
+                            ) { change, dx ->
+                                change.consume()
+                                previewFrac = (previewFrac - dx / totalW).coerceIn(0.18f, 0.65f)
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(Modifier.width(1.dp).fillMaxHeight(0.94f).background(Palette.Line))
+                    Box(Modifier.width(4.dp).height(32.dp).clip(RoundedCornerShape(2.dp)).background(Palette.TextLo))
+                }
+                PreviewPane(state, engine, Modifier.weight(previewFrac).fillMaxHeight())
             }
 
             // ---------- Sliding panel ----------
             SlidingPanel(
                 visible = panel != null,
-                modifier = Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 60.dp, bottom = 8.dp),
+                modifier = Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 8.dp, bottom = 8.dp),
             ) {
                 val shape = RoundedCornerShape(16.dp)
                 Box(
@@ -373,8 +367,27 @@ fun EditorScreen(
                 }
             }
         }
+    }
+}
 
-        PreviewPane(state, engine, Modifier.weight(1f).fillMaxHeight())
+private val RAIL_W = 46.dp
+
+@Composable
+private fun RailDivider() {
+    Box(Modifier.padding(vertical = 3.dp).height(1.dp).width(22.dp).background(Palette.Line))
+}
+
+/** A small "you're in a mode" chip; tap to leave the mode. */
+@Composable
+private fun ModeChip(label: String, color: Color, onClose: () -> Unit) {
+    Row(
+        Modifier.padding(start = 6.dp).clip(RoundedCornerShape(12.dp)).background(color.copy(alpha = 0.18f))
+            .clickable(onClick = onClose).padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = color, fontSize = 11.sp, maxLines = 1)
+        Spacer(Modifier.width(4.dp))
+        GlyphIcon(Glyph.CLOSE, tint = color, size = 11.dp)
     }
 }
 
@@ -408,7 +421,7 @@ private fun RailButton(
     }
     Box(
         Modifier
-            .size(46.dp)
+            .size(34.dp)
             .clip(CircleShape)
             .background(bg)
             .clickable(enabled = enabled, onClick = onClick),
@@ -421,6 +434,7 @@ private fun RailButton(
                 accent -> Palette.Accent
                 else -> Palette.TextHi
             },
+            size = 20.dp,
         )
     }
 }
