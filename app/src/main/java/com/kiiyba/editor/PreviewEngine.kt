@@ -83,6 +83,13 @@ class PreviewEngine(context: Context) {
             }
         }
 
+        /** Unload everything so the decoders are free (see [PreviewEngine.hibernate]). */
+        fun hibernate() {
+            players.forEach { it.stop(); it.clearMediaItems() }
+            loaded.fill(null)
+            for (k in 0 until size) { slotLayerId[k] = null; slotActive[k] = false; slotReady[k] = false }
+        }
+
         fun forgetChanged() {
             for (k in 0 until size) {
                 val l = layers.firstOrNull { it.id == slotLayerId[k] }
@@ -281,7 +288,29 @@ class PreviewEngine(context: Context) {
         arrange(seeking = true)
     }
 
+    /**
+     * Exporting needs the phone's video decoders (a 2K 60 fps clip per layer is a lot of
+     * work), and the preview's players were holding several of them. While exporting the
+     * preview lets go of everything; [wake] loads it back.
+     */
+    var hibernating = false; private set
+
+    fun hibernate() {
+        pause()
+        hibernating = true
+        video.hibernate(); audio.hibernate()
+        if (scrubLazy.isInitialized()) { scrubPlayer.stop(); scrubPlayer.clearMediaItems(); scrubUri = null }
+        scrubLayerId = null
+    }
+
+    fun wake() {
+        if (!hibernating) return
+        hibernating = false
+        arrange(seeking = true)
+    }
+
     private fun arrange(seeking: Boolean) {
+        if (hibernating) return
         val t = clock.toLong()
         video.arrange(t, seeking)
         audio.arrange(t, seeking)
@@ -295,7 +324,7 @@ class PreviewEngine(context: Context) {
     fun toggle() = if (playing) pause() else play()
 
     fun play() {
-        if (totalMs <= 0) return
+        if (totalMs <= 0 || hibernating) return
         scrubLayerId = null
         if (clock >= totalMs - 40) clock = 0.0
         playing = true

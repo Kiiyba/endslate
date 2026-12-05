@@ -3,6 +3,7 @@ package com.kiiyba.editor.ui
 import android.content.Intent
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.Canvas
@@ -410,6 +411,16 @@ fun EditorScreen(
                         .clip(shape)
                         .background(Palette.Surface.copy(alpha = 0.97f))
                         .border(1.dp, Palette.Line, shape)
+                        // Soak up touches on the panel itself, so they don't reach the
+                        // timeline underneath (it was scrolling while you tapped here).
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                do {
+                                    val e = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Final)
+                                    e.changes.forEach { it.consume() }
+                                } while (e.changes.any { it.pressed })
+                            }
+                        }
                         .padding(16.dp)
                 ) {
                     when (panel ?: lastPanel) {
@@ -418,13 +429,13 @@ fun EditorScreen(
                         Panel.EXPORT -> ExportPanel(
                             state, engine.totalMs, exportProgress, exportStage,
                             onClose = { panel = null },
-                            onExport = {
-                                engine.pause()
+                            onExport = { outW, outH ->
+                                engine.hibernate() // free the decoders for the export
                                 exportProgress = 0
                                 scope.launch {
                                     try {
                                         Exporter.export(
-                                            context, state.layers.toList(), state.canvasW, state.canvasH, state.fps,
+                                            context, state.layers.toList(), outW, outH, state.fps,
                                             onProgress = { exportProgress = it },
                                             onStage = { exportStage = it },
                                         )
@@ -437,6 +448,7 @@ fun EditorScreen(
                                     } finally {
                                         exportStage = ""
                                         exportProgress = -1
+                                        engine.wake()
                                     }
                                 }
                             },
@@ -881,18 +893,47 @@ private fun ExportPanel(
     progress: Int,
     stage: String,
     onClose: () -> Unit,
-    onExport: () -> Unit,
+    onExport: (outW: Int, outH: Int) -> Unit,
 ) {
-    Column(Modifier.fillMaxSize()) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("export", android.content.Context.MODE_PRIVATE) }
+    // Resolution: by the short side, like "1080p". Never above the project's own size.
+    val sourceShort = minOf(state.canvasW, state.canvasH)
+    var wanted by remember { mutableIntStateOf(prefs.getInt("shortSide", 1080)) }
+    val options = (listOf(720, 1080, 1440, 2160).filter { it < sourceShort } + sourceShort).distinct()
+    val short = options.lastOrNull { it <= wanted } ?: options.first()
+    val scale = short.toFloat() / sourceShort
+    val outW = ((state.canvasW * scale).roundToInt() / 2 * 2).coerceAtLeast(2)
+    val outH = ((state.canvasH * scale).roundToInt() / 2 * 2).coerceAtLeast(2)
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         PanelHeader("Export", onClose)
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth()) {
-            Stat("Frame", "${state.canvasW} × ${state.canvasH}", Modifier.weight(1.4f))
+            Stat("Frame", "$outW × $outH", Modifier.weight(1.4f))
             Stat("Length", formatTime(totalMs), Modifier.weight(1f))
         }
         Spacer(Modifier.height(10.dp))
         Text("H.264 · saved to Movies/Endslate", color = Palette.TextLo, fontSize = 12.sp)
         Spacer(Modifier.height(16.dp))
+        Label("Resolution")
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            options.forEach { o ->
+                val on = o == short
+                val label = when (o) { 2160 -> "4K"; sourceShort -> if (o in listOf(720, 1080, 1440)) "${o}p" else "Full (${o}p)"; else -> "${o}p" }
+                Text(
+                    label,
+                    color = if (on) Palette.Bg else Palette.TextHi, fontSize = 12.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (on) Palette.Accent else Palette.SurfaceHi)
+                        .clickable { wanted = o; prefs.edit().putInt("shortSide", o).apply() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
         Label("Frame rate")
         Spacer(Modifier.height(6.dp))
         // Set automatically from the first clip; change it here.
@@ -911,7 +952,7 @@ private fun ExportPanel(
                 )
             }
         }
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(20.dp))
 
         if (progress >= 0) {
             Text("${stage.ifEmpty { "Exporting" }}… $progress%", color = Palette.TextHi, fontSize = 13.sp)
@@ -929,7 +970,7 @@ private fun ExportPanel(
                     .height(48.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(if (enabled) Palette.Accent else Palette.Line)
-                    .clickable(enabled = enabled, onClick = onExport),
+                    .clickable(enabled = enabled) { onExport(outW, outH) },
                 contentAlignment = Alignment.Center,
             ) {
                 Text("Export video", color = Color(0xFF0C0C0E), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)

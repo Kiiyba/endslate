@@ -95,6 +95,13 @@ object Exporter {
             visible.mapNotNull { it.uri }.distinct().associateWith { probe(context, it) }
         }
         val temps = mutableListOf<File>()
+        CrashLog.doing(
+            context,
+            "exporting ${canvasW}×${canvasH} at ${fps} fps; " +
+                "${visible.count { it.kind == LayerKind.VIDEO }} video, ${visible.count { it.kind == LayerKind.AUDIO }} audio, " +
+                "${visible.count { it.kind == LayerKind.TEXT }} text layers; sources: " +
+                probes.values.distinct().joinToString { "${it.width}×${it.height} ${"%.0f".format(it.fps)}fps ${it.mime}${if (it.hdr) " HDR" else ""}" }
+        )
         try {
             onStage("Exporting")
             val composition = withContext(Dispatchers.IO) {
@@ -111,6 +118,7 @@ object Exporter {
             throw ExportFailure(report(e, visible, probes, canvasW, canvasH, fps), e)
         } finally {
             temps.forEach { it.delete() }
+            CrashLog.doing(context, null)
         }
     }
 
