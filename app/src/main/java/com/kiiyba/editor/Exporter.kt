@@ -151,11 +151,7 @@ object Exporter {
                     .setRemoveAudio(true) // a clip's sound is its own audio layer
                     .setEffects(Effects(listOf(), listOf(Presentation.createForWidthAndHeight(fitW, fitH, Presentation.LAYOUT_SCALE_TO_FIT))))
                     .build()
-                val seq = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
-                    .apply { if (layer.startMs > 0) addGap(layer.startMs * 1000) }
-                    .addItem(item)
-                    .build()
-                Track(layer, seq)
+                Track(layer, pictureSequence(layer, item, totalMs))
             } else {
                 // Text: drawn once at the largest size it reaches, then shown as a still image.
                 var maxPx = 1f
@@ -168,11 +164,7 @@ object Exporter {
                 val item = EditedMediaItem.Builder(
                     MediaItem.Builder().setUri(Uri.fromFile(png)).setImageDurationMs(layer.durationMs).build()
                 ).setFrameRate(frameRate).build()
-                val seq = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
-                    .apply { if (layer.startMs > 0) addGap(layer.startMs * 1000) }
-                    .addItem(item)
-                    .build()
-                Track(layer, seq, maxPx)
+                Track(layer, pictureSequence(layer, item, totalMs), maxPx)
             }
         }
 
@@ -201,6 +193,23 @@ object Exporter {
         return Composition.Builder(listOf(timing) + tracks.map { it.sequence } + sound)
             .setVideoCompositorSettings(settings)
             .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+            .build()
+    }
+
+    /**
+     * One picture layer's track: blank until the layer starts, the layer, then blank to the
+     * very end of the video. That last part matters: the compositor keeps drawing a finished
+     * track's last frame (with the look it had at that moment) for the rest of the export,
+     * which froze a shot over everything below it until something higher up covered it.
+     * Padding every track to the full length means a track's last frame is always a blank one,
+     * at a time when the layer is hidden.
+     */
+    private fun pictureSequence(layer: Layer, item: EditedMediaItem, totalMs: Long): EditedMediaItemSequence {
+        val tailMs = totalMs - layer.endMs
+        return EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
+            .apply { if (layer.startMs > 0) addGap(layer.startMs * 1000) }
+            .addItem(item)
+            .apply { if (tailMs > 0) addGap(tailMs * 1000) }
             .build()
     }
 

@@ -75,4 +75,18 @@ class ExportPlanTest {
             assertTrue(a.first in -1f..1f && a.second in -1f..1f)
         }
     }
+
+    /** Every picture track runs to the very end, so none finishes early and gets its last frame held. */
+    @Test
+    fun everyPictureTrackLastsTheWholeVideo() {
+        val c = plan()
+        val ls = layers()
+        for (i in 1..3) {
+            val items = c.sequences[i].editedMediaItems
+            val gaps = items.filter { it.mediaItem.localConfiguration == null } // gaps have no file
+            val gapUs = gaps.sumOf { it.durationUs }
+            assertEquals("track $i", 9_000_000L, gapUs + ls[i - 1].durationMs * 1000)
+            assertTrue("track $i ends blank", items.last().mediaItem.localConfiguration == null)
+        }
+    }
 }
