@@ -75,7 +75,11 @@ object CrashLog {
                 else -> return null // normal exits (swiped away, updated, etc.)
             }
             buildString {
-                append("Endslate ${BuildConfig.VERSION_NAME} closed: $reason\n")
+                val whenText = java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.UK).format(java.util.Date(info.timestamp))
+                // (the record doesn't say which version was running, so no version here)
+                append("Endslate closed at $whenText: $reason\n")
+                val shown = info.importance <= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE
+                append("It was ${if (shown) "on screen" else "in the background (screen off or another app open)"}.\n")
                 info.description?.let { append("Details: $it\n") }
                 append("Memory at the time: ${info.pss / 1024} MB (PSS), ${info.rss / 1024} MB (RSS)\n")
                 val trace = runCatching { info.traceInputStream?.use { it.readBytes() } }.getOrNull()

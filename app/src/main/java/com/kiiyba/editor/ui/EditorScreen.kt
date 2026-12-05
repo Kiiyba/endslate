@@ -411,16 +411,10 @@ fun EditorScreen(
                         .clip(shape)
                         .background(Palette.Surface.copy(alpha = 0.97f))
                         .border(1.dp, Palette.Line, shape)
-                        // Soak up touches on the panel itself, so they don't reach the
-                        // timeline underneath (it was scrolling while you tapped here).
-                        .pointerInput(Unit) {
-                            awaitEachGesture {
-                                do {
-                                    val e = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Final)
-                                    e.changes.forEach { it.consume() }
-                                } while (e.changes.any { it.pressed })
-                            }
-                        }
+                        // Make the whole panel "touchable" so touches on its empty parts stop
+                        // here instead of reaching the timeline underneath. It only listens —
+                        // it must not consume, or the panel's own buttons and scrolling break.
+                        .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
                         .padding(16.dp)
                 ) {
                     when (panel ?: lastPanel) {
@@ -431,6 +425,10 @@ fun EditorScreen(
                             onClose = { panel = null },
                             onExport = { outW, outH ->
                                 engine.hibernate() // free the decoders for the export
+                                // Keep the screen on: if it sleeps, the app drops to the background
+                                // and Android is much quicker to close it when memory runs short.
+                                val window = (context as? android.app.Activity)?.window
+                                window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                                 exportProgress = 0
                                 scope.launch {
                                     try {
@@ -449,6 +447,7 @@ fun EditorScreen(
                                         exportStage = ""
                                         exportProgress = -1
                                         engine.wake()
+                                        window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                                     }
                                 }
                             },
