@@ -510,6 +510,12 @@ class EditorState(initial: Project = Project()) {
         commit()
     }
 
+    /** Back to the default value, with every keyframe of [p] removed. */
+    fun resetProp(id: Long, p: Prop) {
+        update(id) { it.copy(tracks = it.tracks - p) }
+        commit()
+    }
+
     fun setEase(id: Long, p: Prop, timelineMs: Long, ease: Ease) {
         update(id) { it.setEase(p, it.local(timelineMs), ease) }
         commit()

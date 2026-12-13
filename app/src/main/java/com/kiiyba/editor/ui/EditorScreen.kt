@@ -94,6 +94,8 @@ import com.kiiyba.editor.ProjectStore
 import com.kiiyba.editor.Proxies
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
@@ -644,6 +646,7 @@ private fun LayerPanel(state: EditorState, engine: PreviewEngine, onClose: () ->
             onToggleKey = { state.toggleKey(layer.id, p, engine.playhead) },
             onSeek = seekKey,
             onEase = { e -> state.setEase(layer.id, p, engine.playhead, e) },
+            onReset = { state.resetProp(layer.id, p) },
         )
 
         if (layer.kind == LayerKind.TEXT) {
@@ -813,6 +816,7 @@ private fun PropRow(
     onToggleKey: () -> Unit,
     onSeek: (Long) -> Unit,
     onEase: (Ease) -> Unit,
+    onReset: () -> Unit,
 ) {
     val lt = layer.local(playhead)
     val tr = layer.track(prop)
@@ -837,7 +841,14 @@ private fun PropRow(
                     .clickable { typing = true }
                     .padding(horizontal = 8.dp, vertical = 3.dp),
             )
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(2.dp))
+            // reset: back to the default, keyframes removed (dim when already default)
+            val changed = tr.animated || kotlin.math.abs(tr.base - prop.default) > 1e-6f
+            Box(
+                Modifier.size(30.dp).clip(CircleShape).clickable(enabled = changed, onClick = onReset)
+                    .semantics { contentDescription = "Reset ${prop.label}" },
+                contentAlignment = Alignment.Center,
+            ) { GlyphIcon(Glyph.RESET, tint = if (changed) Palette.TextHi else Palette.Line, size = 15.dp) }
             if (tr.animated) KeyNav(left = true, enabled = prev != null) { prev?.let(onSeek) }
             Box(
                 Modifier.size(30.dp).clip(CircleShape).clickable(onClick = onToggleKey),

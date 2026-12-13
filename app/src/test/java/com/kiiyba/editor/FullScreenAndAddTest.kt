@@ -6,6 +6,7 @@ import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -67,5 +68,31 @@ class FullScreenAndAddTest {
         assertEquals(LayerKind.ADJUST, state.layers.first().kind)
         rule.onNodeWithText("Exposure").assertExists()
         rule.onNodeWithText("Saturation").assertExists()
+    }
+
+    @Test
+    fun resetPutsAPropertyBackAndDropsItsKeyframes() {
+        val (state, engine) = setUp()
+        val clip = state.layers.first { it.kind == LayerKind.VIDEO }
+        state.selectedId = clip.id
+        state.toggleKey(clip.id, Prop.SCALE, 0)
+        state.setProp(clip.id, Prop.SCALE, 1.8f, 2_000)
+        state.setProp(clip.id, Prop.X, 0.7f, 0)
+        state.commit()
+        assertTrue(state.find(clip.id)!!.track(Prop.SCALE).animated)
+        // open the layer panel by double-tapping the clip
+        rule.onRoot().performTouchInput {
+            val p = Offset((46 + 116 + 30) * density, (30 + 46 * state.rows().indexOfFirst { it.id == clip.id } + 23) * density)
+            doubleClick(p)
+        }
+        settle()
+        rule.onNodeWithContentDescription("Reset Scale").performClick()
+        settle()
+        val after = state.find(clip.id)!!
+        assertTrue(!after.track(Prop.SCALE).animated)
+        assertEquals(1f, after.value(Prop.SCALE, 2_000), 0f)
+        assertEquals(0.7f, after.value(Prop.X, 0), 1e-4f) // other properties untouched
+        state.undo()
+        assertTrue("undoable", state.find(clip.id)!!.track(Prop.SCALE).animated)
     }
 }
