@@ -106,8 +106,13 @@ object Exporter {
         try {
             onStage("Exporting")
             val composition = withContext(Dispatchers.IO) {
-                buildComposition(context, visible, totalMs, canvasW, canvasH, fps, temps) { uri ->
-                    readClipInfo(context, uri).let { it.width to it.height }
+                if (needsCompositor(visible)) {
+                    // blend modes / adjustment layers: our own compositor (Compositor.kt)
+                    buildStackComposition(context, visible, totalMs, canvasW, canvasH, fps)
+                } else {
+                    buildComposition(context, visible, totalMs, canvasW, canvasH, fps, temps) { uri ->
+                        readClipInfo(context, uri).let { it.width to it.height }
+                    }
                 }
             }
             val out = File(context.cacheDir, "export_${System.currentTimeMillis()}.mp4").also { temps += it }
@@ -171,16 +176,7 @@ object Exporter {
 
         // Sound: one track per audio layer, after all the picture tracks (the compositor
         // numbers its inputs by track position, so this keeps the picture numbering).
-        val sound = layers.filter { it.kind == LayerKind.AUDIO }.map { layer ->
-            val item = EditedMediaItem.Builder(clipped(layer.uri!!, layer.sourceInMs, layer.durationMs))
-                .setRemoveVideo(true)
-                .setEffects(Effects(listOf(VolumeProcessor(layer)), listOf()))
-                .build()
-            EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
-                .apply { if (layer.startMs > 0) addGap(layer.startMs * 1000) }
-                .addItem(item)
-                .build()
-        }
+        val sound = soundSequences(layers)
 
         val settings = object : VideoCompositorSettings {
             override fun getOutputSize(inputSizes: List<Size>) = Size(w, h)
@@ -195,6 +191,47 @@ object Exporter {
             .setVideoCompositorSettings(settings)
             .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
             .build()
+    }
+
+    /** One audio-only track per audio layer, with its volume. */
+    private fun soundSequences(layers: List<Layer>) = layers.filter { it.kind == LayerKind.AUDIO }.map { layer ->
+        val item = EditedMediaItem.Builder(clipped(layer.uri!!, layer.sourceInMs, layer.durationMs))
+            .setRemoveVideo(true)
+            .setEffects(Effects(listOf(VolumeProcessor(layer)), listOf()))
+            .build()
+        EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+            .apply { if (layer.startMs > 0) addGap(layer.startMs * 1000) }
+            .addItem(item)
+            .build()
+    }
+
+    /**
+     * The export plan for edits with blend modes or adjustment layers: just the timing track
+     * (now carrying our compositor, which draws every picture layer itself) plus the sound.
+     * With a single picture track the library's own compositor isn't involved at all.
+     */
+    internal fun buildStackComposition(
+        context: Context, layers: List<Layer>, totalMs: Long, w: Int, h: Int, fps: Float,
+    ): Composition {
+        val frameRate = kotlin.math.round(fps).toInt().coerceAtLeast(1)
+        val stack = layers.filter { it.kind != LayerKind.AUDIO }.asReversed().map { l -> // bottom first
+            if (l.kind == LayerKind.TEXT) {
+                var maxPx = 1f
+                var t = 0L
+                while (t <= l.durationMs) { maxPx = maxOf(maxPx, l.value(Prop.TEXT_SIZE, t) * w * l.value(Prop.SCALE, t)); t += 33 }
+                StackLayer(l, maxPx)
+            } else StackLayer(l)
+        }
+        val timing = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO))
+            .addItem(
+                EditedMediaItem.Builder(
+                    MediaItem.Builder().setUri(Uri.fromFile(blackFrame(context, w, h))).setImageDurationMs(totalMs).build()
+                ).setFrameRate(frameRate)
+                    .setEffects(Effects(listOf(), listOf(StackEffect(stack, w, h, fps))))
+                    .build()
+            )
+            .build()
+        return Composition.Builder(listOf(timing) + soundSequences(layers)).build()
     }
 
     /**
