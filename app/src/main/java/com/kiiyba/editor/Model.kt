@@ -13,7 +13,16 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
-enum class LayerKind { VIDEO, TEXT, AUDIO }
+enum class LayerKind { VIDEO, TEXT, AUDIO, ADJUST }
+
+/**
+ * How a layer mixes with what's underneath it (like the blend modes in Resolve / AE).
+ * The maths lives in the export shader (Compositor.kt) and is mirrored in the preview.
+ */
+enum class Blend(val label: String) {
+    NORMAL("Normal"), MULTIPLY("Multiply"), SCREEN("Screen"), OVERLAY("Overlay"),
+    SOFT_LIGHT("Soft light"), ADD("Add"), DARKEN("Darken"), LIGHTEN("Lighten"), DIFFERENCE("Difference"),
+}
 
 /**
  * One row in the timeline. Everything is a layer, AE-style.
@@ -47,6 +56,8 @@ data class Layer(
     // audio linking
     val parentId: Long? = null,     // AUDIO: the clip this sound belongs to
     val audioOpen: Boolean = false, // VIDEO: show its attached audio row
+    // picture layers: how it mixes with the layers below
+    val blend: Blend = Blend.NORMAL,
 ) {
     val endMs: Long get() = startMs + durationMs
     fun activeAt(t: Long) = visible && t >= startMs && t < endMs
@@ -355,6 +366,27 @@ class EditorState(initial: Project = Project()) {
             }
             else -> update(id) { it.copy(durationMs = a - it.startMs) } // cut the end off
         }
+    }
+
+    /**
+     * An adjustment layer: it has no picture of its own. While it's on, it takes the combined
+     * picture of every layer BELOW it and moves/scales/rotates it and grades its colour,
+     * like an adjustment clip in Resolve. Its opacity sets how strongly the colour applies.
+     */
+    fun addAdjustment(atMs: Long): Long {
+        val l = Layer(
+            id = nextId++, kind = LayerKind.ADJUST, name = "Adjustment ${layers.count { it.kind == LayerKind.ADJUST } + 1}",
+            startMs = atMs, durationMs = 3000,
+        )
+        layers.add(0, l)
+        selectedId = l.id
+        commit()
+        return l.id
+    }
+
+    fun setBlend(id: Long, blend: Blend) {
+        update(id) { it.copy(blend = blend) }
+        commit()
     }
 
     fun addText(atMs: Long): Long {

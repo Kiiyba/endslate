@@ -17,12 +17,22 @@ enum class Prop(val key: String, val default: Float, val label: String) {
     OPACITY("opacity", 1f, "Opacity"),
     TEXT_SIZE("size", 0.08f, "Text size"), // fraction of frame width
     VOLUME("volume", 1f, "Volume"),        // 1 = as recorded, 0 = silent
+    // colour (adjustment layers): see Grade.kt
+    EXPOSURE("exposure", 0f, "Exposure"),     // stops: +1 = twice as bright
+    CONTRAST("contrast", 1f, "Contrast"),     // 1 = unchanged
+    SATURATION("saturation", 1f, "Saturation"), // 1 = unchanged, 0 = black and white
+    TEMPERATURE("temp", 0f, "Temperature"),   // -1 cool (blue) … +1 warm (orange)
+    TINT("tint", 0f, "Tint"),                 // -1 green … +1 magenta
 }
+
+/** The colour props, in panel order. */
+val COLOUR_PROPS = listOf(Prop.EXPOSURE, Prop.CONTRAST, Prop.SATURATION, Prop.TEMPERATURE, Prop.TINT)
 
 /** Which kinds of layer a property means something for. */
 fun Prop.appliesTo(kind: LayerKind): Boolean = when (this) {
     Prop.VOLUME -> kind == LayerKind.AUDIO
     Prop.TEXT_SIZE -> kind == LayerKind.TEXT
+    Prop.EXPOSURE, Prop.CONTRAST, Prop.SATURATION, Prop.TEMPERATURE, Prop.TINT -> kind == LayerKind.ADJUST
     else -> kind != LayerKind.AUDIO
 }
 

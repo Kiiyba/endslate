@@ -95,6 +95,7 @@ import com.kiiyba.editor.Proxies
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -105,6 +106,7 @@ import com.kiiyba.editor.EditorState
 import com.kiiyba.editor.Exporter
 import com.kiiyba.editor.Layer
 import com.kiiyba.editor.LayerKind
+import com.kiiyba.editor.Blend
 import com.kiiyba.editor.PreviewEngine
 import com.kiiyba.editor.readClipInfo
 import kotlinx.coroutines.Dispatchers
@@ -248,6 +250,29 @@ fun EditorScreen(
     var previewFrac by remember { mutableFloatStateOf(layoutPrefs.getFloat("previewFraction", 0.33f)) }
     var railHidden by remember { mutableStateOf(layoutPrefs.getBoolean("railHidden", false)) }
     var addMenu by remember { mutableStateOf(false) }
+    // Full-screen preview (double-tap the preview). The timeline steps aside but keeps its
+    // zoom and scroll for when you come back.
+    var fullScreen by remember { mutableStateOf(false) }
+    val keep = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    BackHandler(enabled = fullScreen) { fullScreen = false }
+    val activity = context as? android.app.Activity
+    LaunchedEffect(fullScreen) {
+        val win = activity?.window ?: return@LaunchedEffect
+        val bars = androidx.core.view.WindowCompat.getInsetsController(win, win.decorView)
+        if (fullScreen) {
+            bars.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            bars.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        } else {
+            bars.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            val win = activity?.window ?: return@onDispose
+            androidx.core.view.WindowCompat.getInsetsController(win, win.decorView)
+                .show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
+    }
 
     Row(
         Modifier
@@ -262,11 +287,14 @@ fun EditorScreen(
     ) {
         // ---------- Rail (vertical toolbar) ----------
         // Swipe it left to tuck it away (more room for the timeline), right to bring it back.
-        val railW by animateDpAsState(if (railHidden) RAIL_HIDDEN_W else RAIL_W, tween(200), label = "railW")
+        val railW by animateDpAsState(
+            when { fullScreen -> 0.dp; railHidden -> RAIL_HIDDEN_W; else -> RAIL_W }, tween(200), label = "railW",
+        )
         Box(
             Modifier
                 .width(railW)
                 .fillMaxHeight()
+                .clipToBounds()
                 .pointerInput(Unit) {
                     var acc = 0f
                     detectHorizontalDragGestures(
@@ -329,6 +357,16 @@ fun EditorScreen(
                                     panel = Panel.LAYER; lastPanel = Panel.LAYER
                                 },
                             )
+                            DropdownMenuItem(
+                                text = { Text("Adjustment layer", color = Palette.TextHi, fontSize = 14.sp) },
+                                leadingIcon = { GlyphIcon(Glyph.ADJUST, tint = Palette.Adjust, size = 18.dp) },
+                                onClick = {
+                                    addMenu = false
+                                    engine.pause()
+                                    state.addAdjustment(engine.playhead)
+                                    panel = Panel.LAYER; lastPanel = Panel.LAYER
+                                },
+                            )
                         }
                     }
                     RailDivider()
@@ -357,7 +395,7 @@ fun EditorScreen(
         BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
             val totalW = constraints.maxWidth.toFloat()
             Row(Modifier.fillMaxSize()) {
-                Timeline(
+                if (!fullScreen) keep.SaveableStateProvider("timeline") { Timeline(
                     state, engine,
                     Modifier.weight(1f - previewFrac).fillMaxHeight().clip(RoundedCornerShape(12.dp)),
                     onTapOutsidePanel = { panel = null },
@@ -376,9 +414,9 @@ fun EditorScreen(
                             )
                         }
                     },
-                )
+                ) }
                 // ---------- Divider: drag to resize the preview ----------
-                Box(
+                if (!fullScreen) Box(
                     Modifier
                         .width(14.dp)
                         .fillMaxHeight()
@@ -395,7 +433,12 @@ fun EditorScreen(
                     Box(Modifier.width(1.dp).fillMaxHeight(0.94f).background(Palette.Line))
                     Box(Modifier.width(4.dp).height(32.dp).clip(RoundedCornerShape(2.dp)).background(Palette.TextLo))
                 }
-                PreviewPane(state, engine, Modifier.weight(previewFrac).fillMaxHeight())
+                PreviewPane(
+                    state, engine,
+                    if (fullScreen) Modifier.weight(1f).fillMaxHeight() else Modifier.weight(previewFrac).fillMaxHeight(),
+                    fullScreen = fullScreen,
+                    onToggleFullScreen = { fullScreen = !fullScreen; if (fullScreen) panel = null },
+                )
             }
 
             // ---------- Sliding panel ----------
@@ -461,6 +504,31 @@ fun EditorScreen(
 
 private val RAIL_W = 46.dp
 private val RAIL_HIDDEN_W = 14.dp
+
+/** "Blend  Normal ▾": how this layer mixes with the layers below. */
+@Composable
+private fun BlendRow(current: Blend, onPick: (Blend) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("Blend", color = Palette.TextLo, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        Box {
+            Text(
+                current.label + "  ▾",
+                color = if (current == Blend.NORMAL) Palette.TextHi else Palette.Accent, fontSize = 13.sp,
+                modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Palette.SurfaceHi)
+                    .clickable { open = true }.padding(horizontal = 10.dp, vertical = 6.dp),
+            )
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = Palette.SurfaceHi) {
+                Blend.entries.forEach { b ->
+                    DropdownMenuItem(
+                        text = { Text(b.label, color = if (b == current) Palette.Accent else Palette.TextHi, fontSize = 14.sp) },
+                        onClick = { open = false; onPick(b) },
+                    )
+                }
+            }
+        }
+    }
+}
 
 /** "3 selected" for the rail: tap to clear the selection. */
 @Composable
@@ -600,13 +668,32 @@ private fun LayerPanel(state: EditorState, engine: PreviewEngine, onClose: () ->
             Spacer(Modifier.height(4.dp))
             row(Prop.VOLUME, 0f..1f) // keyframe it for fades and ducking
         } else {
+            if (layer.kind == LayerKind.ADJUST) {
+                Text(
+                    "Changes everything below it: moving it moves the layers underneath, and the colour grades them.",
+                    color = Palette.TextLo, fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                Label("Colour")
+                Spacer(Modifier.height(4.dp))
+                row(Prop.EXPOSURE, -3f..3f)
+                row(Prop.CONTRAST, 0f..2f)
+                row(Prop.SATURATION, 0f..2f)
+                row(Prop.TEMPERATURE, -1f..1f)
+                row(Prop.TINT, -1f..1f)
+                Spacer(Modifier.height(6.dp))
+            } else {
+                Spacer(Modifier.height(4.dp))
+                BlendRow(layer.blend) { b -> state.setBlend(layer.id, b) }
+            }
             Spacer(Modifier.height(6.dp))
             Label("Transform")
             Spacer(Modifier.height(4.dp))
-            row(Prop.X, 0f..1f) // centre stays inside the frame (the export compositor requires it)
+            row(Prop.X, 0f..1f)
             row(Prop.Y, 0f..1f)
             row(Prop.SCALE, 0f..4f)
             row(Prop.ROTATION, -180f..180f)
+            // on an adjustment layer, opacity = how strongly its colour applies
             row(Prop.OPACITY, 0f..1f)
         }
 

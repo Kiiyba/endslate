@@ -40,6 +40,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -122,7 +123,7 @@ fun Timeline(
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
     // Row height: pinch vertically to make rows taller/shorter (1 = 46 dp).
-    var rowScale by remember { mutableFloatStateOf(1f) }
+    var rowScale by rememberSaveable { mutableFloatStateOf(1f) }
     val rowH = RowH * rowScale
     val rowHpx = with(density) { rowH.toPx() }
     val rowHNow by rememberUpdatedState(rowHpx)
@@ -130,9 +131,9 @@ fun Timeline(
     val rulerHpx = with(density) { RulerH.toPx() }
     val snapPx = with(density) { 12.dp.toPx() }
 
-    var zoom by remember { mutableStateOf<Float?>(null) } // px per ms; null = fit to width
-    var scrollX by remember { mutableFloatStateOf(0f) }
-    var scrollY by remember { mutableFloatStateOf(0f) }
+    var zoom by rememberSaveable { mutableStateOf<Float?>(null) } // px per ms; null = fit to width
+    var scrollX by rememberSaveable { mutableFloatStateOf(0f) }
+    var scrollY by rememberSaveable { mutableFloatStateOf(0f) }
     var draggingRow by remember { mutableStateOf<Long?>(null) }
     var dragRowOffset by remember { mutableFloatStateOf(0f) }
 
@@ -549,6 +550,7 @@ private fun LayerRow(
         LayerKind.VIDEO -> Palette.Video
         LayerKind.TEXT -> Palette.Text
         LayerKind.AUDIO -> Palette.Audio
+        LayerKind.ADJUST -> Palette.Adjust
     }
     Row(modifier.height(rowH).fillMaxWidth()) {
         // ----- label -----

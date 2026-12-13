@@ -29,9 +29,10 @@ object Palette {
     val Video = Color(0xFF5876D6)
     val Text = Color(0xFFD7A143)
     val Audio = Color(0xFF3FA98C)
+    val Adjust = Color(0xFF9B83D6)
 }
 
-enum class Glyph { PLAY, PAUSE, ADD_VIDEO, ADD_TEXT, SPLIT, LAYER, EXPORT, TRASH, DUPLICATE, EYE, EYE_OFF, CLOSE, UNDO, REDO, NEW, GRID, MORE, MEDIA, MUSIC, SETTINGS, TRIM, COPY, PASTE, PLUS }
+enum class Glyph { PLAY, PAUSE, ADD_VIDEO, ADD_TEXT, SPLIT, LAYER, EXPORT, TRASH, DUPLICATE, EYE, EYE_OFF, CLOSE, UNDO, REDO, NEW, GRID, MORE, MEDIA, MUSIC, SETTINGS, TRIM, COPY, PASTE, PLUS, ADJUST, STEP_BACK, STEP_FWD }
 
 /**
  * Hand-drawn line icons on a 24×24 grid. Drawing our own keeps the look consistent
@@ -114,6 +115,12 @@ fun GlyphIcon(g: Glyph, tint: Color = Palette.TextHi, size: Dp = 22.dp, modifier
                 path(14f to 4.5f, 18.5f to 4.5f, 18.5f to 19.5f, 14f to 19.5f)
             }
             Glyph.PLUS -> { line(12f, 5f, 12f, 19f); line(5f, 12f, 19f, 12f) }
+            Glyph.ADJUST -> { // half-filled circle: "affects what's below"
+                drawCircle(tint, radius = 7f * u, center = Offset(12f * u, 12f * u), style = stroke)
+                drawArc(tint, 90f, 180f, true, topLeft = Offset(5f * u, 5f * u), size = Size(14f * u, 14f * u))
+            }
+            Glyph.STEP_BACK -> { path(17f to 6f, 9.5f to 12f, 17f to 18f, close = true, fill = true); line(7f, 6f, 7f, 18f) }
+            Glyph.STEP_FWD -> { path(7f to 6f, 14.5f to 12f, 7f to 18f, close = true, fill = true); line(17f, 6f, 17f, 18f) }
             Glyph.COPY -> { rrect(8f, 8f, 12f, 12f, 2f); path(16f to 5f, 16f to 4f, 4f to 4f, 4f to 16f, 5f to 16f) }
             Glyph.PASTE -> { // clipboard
                 rrect(5f, 5f, 14f, 16f, 2f)

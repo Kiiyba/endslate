@@ -87,6 +87,7 @@ object Exporter {
             it.visible && when (it.kind) {
                 LayerKind.VIDEO, LayerKind.AUDIO -> it.uri != null
                 LayerKind.TEXT -> it.text.isNotBlank()
+                LayerKind.ADJUST -> true
             }
         }
         require(visible.isNotEmpty()) { "Nothing to export" }

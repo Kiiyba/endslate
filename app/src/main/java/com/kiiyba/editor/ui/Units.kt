@@ -37,6 +37,10 @@ fun unitFor(p: Prop, canvasW: Int, canvasH: Int): PropUnit = when (p) {
     Prop.ROTATION -> PropUnit({ it }, { it }, 1, "°")
     Prop.OPACITY -> PropUnit({ it * 100f }, { (it / 100f).coerceIn(0f, 1f) }, 0, "%")
     Prop.TEXT_SIZE -> PropUnit({ it * canvasW }, { (it / canvasW).coerceAtLeast(0f) }, 0, " px")
+    Prop.EXPOSURE -> PropUnit({ it }, { it.coerceIn(-5f, 5f) }, 2, " EV")
+    // shown as -100…+100 around "unchanged"
+    Prop.CONTRAST, Prop.SATURATION -> PropUnit({ (it - 1f) * 100f }, { (1f + it / 100f).coerceIn(0f, 3f) }, 0, "")
+    Prop.TEMPERATURE, Prop.TINT -> PropUnit({ it * 100f }, { (it / 100f).coerceIn(-1f, 1f) }, 0, "")
     // Decibels: 0 dB = as recorded, -6 dB ≈ half as loud, -∞ = silent.
     Prop.VOLUME -> PropUnit(
         { if (it <= 0f) Float.NEGATIVE_INFINITY else 20f * kotlin.math.log10(it) },

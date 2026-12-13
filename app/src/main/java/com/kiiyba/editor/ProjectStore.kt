@@ -162,6 +162,7 @@ object ProjectStore {
                     put("text", l.text)
                     l.parentId?.let { put("parent", it) }
                     if (l.audioOpen) put("audioOpen", true)
+                    if (l.blend != Blend.NORMAL) put("blend", l.blend.name)
                     put("tracks", JSONObject().apply {
                         l.tracks.forEach { (prop, tr) ->
                             put(prop.key, JSONObject().apply {
@@ -219,6 +220,7 @@ object ProjectStore {
                 tracks = readTracks(l),
                 parentId = if (l.has("parent")) l.getLong("parent") else null,
                 audioOpen = l.optBoolean("audioOpen", false),
+                blend = runCatching { Blend.valueOf(l.optString("blend", "NORMAL")) }.getOrDefault(Blend.NORMAL),
             )
         }
         var nextId = o.optLong("nextId", (layers.maxOfOrNull { it.id } ?: 0) + 1)

@@ -1,6 +1,16 @@
 package com.kiiyba.editor.ui
 
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
 import android.view.LayoutInflater
+import android.view.TextureView
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import com.kiiyba.editor.Blend
+import com.kiiyba.editor.adjustmentsAbove
+import com.kiiyba.editor.toAndroid255
+import com.kiiyba.editor.xform
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -64,15 +74,22 @@ import kotlin.math.roundToInt
 
 @UnstableApi
 @Composable
-fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = Modifier) {
-    Column(modifier.padding(start = 2.dp, end = 6.dp, top = 6.dp, bottom = 4.dp)) { // the frame gets nearly all the space
+fun PreviewPane(
+    state: EditorState, engine: PreviewEngine, modifier: Modifier = Modifier,
+    fullScreen: Boolean = false, onToggleFullScreen: () -> Unit = {},
+) {
+    Column(
+        if (fullScreen) modifier.padding(8.dp)
+        else modifier.padding(start = 2.dp, end = 6.dp, top = 6.dp, bottom = 4.dp) // the frame gets nearly all the space
+    ) {
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             BoxWithConstraints(
                 Modifier
                     .aspectRatio(state.canvasW.toFloat() / state.canvasH)
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color.Black)
-                    .pointerInput(Unit) { detectTapGestures { engine.toggle() } }
+                    // tap: play/pause · double-tap: full screen and back
+                    .pointerInput(Unit) { detectTapGestures(onDoubleTap = { onToggleFullScreen() }) { engine.toggle() } }
                     // Drag / pinch / twist with one or two fingers: moves, scales and
                     // rotates the selected layer. Keyframed props get a key at the playhead.
                     .pointerInput(Unit) {
@@ -102,13 +119,30 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
                     return if (row < 0) 0f else (state.layers.size - row).toFloat()
                 }
 
+                /**
+                 * Position a clip's picture: its own movement, then that of any adjustment
+                 * layers above it; blend mode and their colour go on the view's paint.
+                 */
+                fun androidx.compose.ui.graphics.GraphicsLayerScope.place(video: Layer, t: Long, look: LayerLook, minAlpha: Float) {
+                    val vt = video.local(t)
+                    val adj = adjustmentsAbove(state.layers, video.id, t, w, h)
+                    val m = video.xform(vt, w, h).then(adj.move)
+                    translationX = m.tx; translationY = m.ty
+                    scaleX = m.s; scaleY = m.s
+                    rotationZ = m.rot
+                    var a = video.value(Prop.OPACITY, vt).coerceIn(0f, 1f)
+                    if (!minAlpha.isNaN()) a = a.coerceAtLeast(minAlpha)
+                    alpha = if (look.update(video.blend, adj.colour, a)) 1f else a
+                }
+
                 // One view per video player (see PreviewEngine). A player's picture shows only
                 // while its clip is under the playhead and it has drawn a frame of it.
                 for (slot in 0 until PreviewEngine.MAX_PLAYERS) {
+                    val look = remember { LayerLook() }
                     AndroidView(
                         factory = { ctx ->
                             (LayoutInflater.from(ctx).inflate(R.layout.player_view, null) as PlayerView)
-                                .apply { player = engine.players[slot] }
+                                .apply { player = engine.players[slot]; look.view = videoSurfaceView as? TextureView }
                         },
                         modifier = Modifier
                             .fillMaxSize()
@@ -119,22 +153,17 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
                                 if (!shown || video == null) { alpha = 0f; return@graphicsLayer }
                                 // being slipped/trimmed: the scrub picture stands in for it
                                 if (engine.scrubLayerId == video.id && engine.scrubReady) { alpha = 0f; return@graphicsLayer }
-                                val vt = video.local(engine.playhead)
-                                translationX = (video.value(Prop.X, vt) - 0.5f) * w
-                                translationY = (video.value(Prop.Y, vt) - 0.5f) * h
-                                val s = video.value(Prop.SCALE, vt)
-                                scaleX = s; scaleY = s
-                                rotationZ = video.value(Prop.ROTATION, vt)
-                                alpha = video.value(Prop.OPACITY, vt).coerceIn(0f, 1f)
+                                place(video, engine.playhead, look, Float.NaN)
                             },
                     )
                 }
 
                 // Live frames while slipping or trimming a clip (see PreviewEngine.scrubTo).
+                val scrubLook = remember { LayerLook() }
                 AndroidView(
                     factory = { ctx ->
                         (LayoutInflater.from(ctx).inflate(R.layout.player_view, null) as PlayerView)
-                            .apply { player = engine.scrubPlayer }
+                            .apply { player = engine.scrubPlayer; scrubLook.view = videoSurfaceView as? TextureView }
                     },
                     modifier = Modifier
                         .fillMaxSize()
@@ -142,13 +171,7 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
                         .graphicsLayer {
                             val video = engine.scrubLayerId?.let { state.find(it) }
                             if (video == null || !engine.scrubReady) { alpha = 0f; return@graphicsLayer }
-                            val vt = video.local(engine.playhead).coerceIn(0, video.durationMs)
-                            translationX = (video.value(Prop.X, vt) - 0.5f) * w
-                            translationY = (video.value(Prop.Y, vt) - 0.5f) * h
-                            val sc = video.value(Prop.SCALE, vt)
-                            scaleX = sc; scaleY = sc
-                            rotationZ = video.value(Prop.ROTATION, vt)
-                            alpha = video.value(Prop.OPACITY, vt).coerceIn(0f, 1f).coerceAtLeast(0.35f) // always visible enough to aim
+                            place(video, engine.playhead, scrubLook, minAlpha = 0.35f) // always visible enough to aim
                         },
                 )
 
@@ -164,7 +187,7 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
                 }
                 activeTexts.forEach { layer ->
                     key(layer.id) {
-                        PreviewText(layer, { engine.playhead }, w, h, state.selectedId == layer.id, Modifier.zIndex(zOf(layer.id))) {
+                        PreviewText(layer, { engine.playhead }, { state.layers }, w, h, state.selectedId == layer.id, Modifier.zIndex(zOf(layer.id))) {
                             state.selectedId = layer.id
                         }
                     }
@@ -177,15 +200,9 @@ fun PreviewPane(state: EditorState, engine: PreviewEngine, modifier: Modifier = 
         Row(Modifier.fillMaxWidth().height(24.dp), verticalAlignment = Alignment.CenterVertically) {
             PlayTime(state, engine, Modifier.weight(1f))
             ResolutionChip()
-            Box(
-                Modifier
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .pointerInput(Unit) { detectTapGestures { engine.toggle() } },
-                contentAlignment = Alignment.Center,
-            ) {
-                GlyphIcon(if (engine.playing) Glyph.PAUSE else Glyph.PLAY, tint = Palette.TextLo, size = 14.dp)
-            }
+            SmallButton(Glyph.STEP_BACK) { engine.pause(); engine.seek(stepFrame(engine.playhead, state.fps, -1)) }
+            SmallButton(if (engine.playing) Glyph.PAUSE else Glyph.PLAY) { engine.toggle() }
+            SmallButton(Glyph.STEP_FWD) { engine.pause(); engine.seek(stepFrame(engine.playhead, state.fps, +1)) }
         }
     }
 }
@@ -228,7 +245,8 @@ private fun PlayTime(state: EditorState, engine: PreviewEngine, modifier: Modifi
  */
 @Composable
 private fun PreviewText(
-    layer: Layer, playhead: () -> Long, w: Float, h: Float, selected: Boolean, modifier: Modifier, onSelect: () -> Unit,
+    layer: Layer, playhead: () -> Long, layers: () -> List<Layer>, w: Float, h: Float, selected: Boolean,
+    modifier: Modifier, onSelect: () -> Unit,
 ) {
     val density = LocalDensity.current
     var size by remember { mutableStateOf(IntSize.Zero) }
@@ -247,20 +265,112 @@ private fun PreviewText(
         modifier = modifier
             .onSizeChanged { size = it }
             .offset {
-                val lt = layer.local(playhead())
-                IntOffset(
-                    (layer.value(Prop.X, lt) * w - size.width / 2f).roundToInt(),
-                    (layer.value(Prop.Y, lt) * h - size.height / 2f).roundToInt(),
-                )
+                val t = playhead()
+                val m = layer.xform(layer.local(t), w, h).then(adjustmentsAbove(layers(), layer.id, t, w, h).move)
+                IntOffset((w / 2f + m.tx - size.width / 2f).roundToInt(), (h / 2f + m.ty - size.height / 2f).roundToInt())
             }
             .graphicsLayer {
-                val lt = layer.local(playhead())
-                val s = layer.value(Prop.SCALE, lt) * layer.value(Prop.TEXT_SIZE, lt) / maxSize
+                val t = playhead()
+                val lt = layer.local(t)
+                val m = layer.xform(lt, w, h).then(adjustmentsAbove(layers(), layer.id, t, w, h).move)
+                val s = m.s * layer.value(Prop.TEXT_SIZE, lt) / maxSize
                 scaleX = s; scaleY = s
-                rotationZ = layer.value(Prop.ROTATION, lt)
-                alpha = layer.value(Prop.OPACITY, lt).coerceIn(0f, 1f)
+                rotationZ = m.rot
+                // with a blend mode or grade, the fade happens in the blended layer below instead
+                val plain = layer.blend == Blend.NORMAL && adjustmentsAbove(layers(), layer.id, t, w, h).colour == null
+                alpha = if (plain) layer.value(Prop.OPACITY, lt).coerceIn(0f, 1f) else 1f
+            }
+            .drawWithContent {
+                val t = playhead()
+                val colour = adjustmentsAbove(layers(), layer.id, t, w, h).colour
+                if (layer.blend == Blend.NORMAL && colour == null) { drawContent(); return@drawWithContent }
+                val paint = androidx.compose.ui.graphics.Paint().apply {
+                    blendMode = layer.blend.compose()
+                    alpha = layer.value(Prop.OPACITY, layer.local(t)).coerceIn(0f, 1f)
+                    if (colour != null) colorFilter = androidx.compose.ui.graphics.ColorFilter.colorMatrix(
+                        androidx.compose.ui.graphics.ColorMatrix(colour.toAndroid255())
+                    )
+                }
+                val box = drawContext.size // (not the `size` above: that's the measured text size)
+                val pad = box.height // room for the shadow
+                drawIntoCanvas { c ->
+                    c.saveLayer(androidx.compose.ui.geometry.Rect(-pad, -pad, box.width + pad, box.height + pad), paint)
+                    drawContent()
+                    c.restore()
+                }
             }
             .then(if (selected) Modifier.border(1.dp, Palette.Accent.copy(alpha = 0.7f), RoundedCornerShape(3.dp)) else Modifier)
             .pointerInput(layer.id) { detectTapGestures { onSelect() } },
     )
+}
+
+/**
+ * A clip view's blend mode and grade. Both go on the TextureView's "layer paint", which
+ * Android applies when it draws the video onto whatever is below it. When the paint is in
+ * use, it also carries the opacity (a faded Compose layer would be drawn on its own first,
+ * and a blend mode would then only see transparency underneath).
+ */
+private class LayerLook {
+    var view: TextureView? = null
+    private var key: Any? = null
+
+    /** Returns true if the paint is in use (and so is handling opacity). */
+    fun update(blend: Blend, colour: FloatArray?, alpha: Float): Boolean {
+        val needed = blend != Blend.NORMAL || colour != null
+        val k = if (needed) Triple(blend, colour?.toList(), (alpha * 255).roundToInt()) else null
+        if (k != key) {
+            key = k
+            view?.setLayerPaint(
+                if (!needed) null else Paint().apply {
+                    this.alpha = (alpha * 255).roundToInt()
+                    blendMode = blend.android()
+                    if (colour != null) colorFilter = ColorMatrixColorFilter(ColorMatrix(colour.toAndroid255()))
+                }
+            )
+        }
+        return needed
+    }
+}
+
+private fun Blend.android(): android.graphics.BlendMode = when (this) {
+    Blend.NORMAL -> android.graphics.BlendMode.SRC_OVER
+    Blend.MULTIPLY -> android.graphics.BlendMode.MULTIPLY
+    Blend.SCREEN -> android.graphics.BlendMode.SCREEN
+    Blend.OVERLAY -> android.graphics.BlendMode.OVERLAY
+    Blend.SOFT_LIGHT -> android.graphics.BlendMode.SOFT_LIGHT
+    Blend.ADD -> android.graphics.BlendMode.PLUS
+    Blend.DARKEN -> android.graphics.BlendMode.DARKEN
+    Blend.LIGHTEN -> android.graphics.BlendMode.LIGHTEN
+    Blend.DIFFERENCE -> android.graphics.BlendMode.DIFFERENCE
+}
+
+private fun Blend.compose(): androidx.compose.ui.graphics.BlendMode = when (this) {
+    Blend.NORMAL -> androidx.compose.ui.graphics.BlendMode.SrcOver
+    Blend.MULTIPLY -> androidx.compose.ui.graphics.BlendMode.Multiply
+    Blend.SCREEN -> androidx.compose.ui.graphics.BlendMode.Screen
+    Blend.OVERLAY -> androidx.compose.ui.graphics.BlendMode.Overlay
+    Blend.SOFT_LIGHT -> androidx.compose.ui.graphics.BlendMode.Softlight
+    Blend.ADD -> androidx.compose.ui.graphics.BlendMode.Plus
+    Blend.DARKEN -> androidx.compose.ui.graphics.BlendMode.Darken
+    Blend.LIGHTEN -> androidx.compose.ui.graphics.BlendMode.Lighten
+    Blend.DIFFERENCE -> androidx.compose.ui.graphics.BlendMode.Difference
+}
+
+@Composable
+private fun SmallButton(glyph: Glyph, onTap: () -> Unit) {
+    Box(
+        Modifier
+            .size(30.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onTap),
+        contentAlignment = Alignment.Center,
+    ) {
+        GlyphIcon(glyph, tint = Palette.TextLo, size = 14.dp)
+    }
+}
+
+/** The time of the frame [by] frames away from the one at [t]. */
+internal fun stepFrame(t: Long, fps: Float, by: Int): Long {
+    val frame = kotlin.math.round(t * fps / 1000.0).toLong() + by
+    return com.kiiyba.editor.frameToMs(frame.coerceAtLeast(0), fps)
 }
