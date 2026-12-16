@@ -58,11 +58,30 @@ data class Layer(
     val audioOpen: Boolean = false, // VIDEO: show its attached audio row
     // picture layers: how it mixes with the layers below
     val blend: Blend = Blend.NORMAL,
+    // which track (timeline row) it sits on; attached audio follows its clip's track
+    val lane: Long = 0,
+    // AUDIO with a parent: moves, trims, splits and deletes together with its clip
+    val linked: Boolean = true,
 ) {
     val endMs: Long get() = startMs + durationMs
     fun activeAt(t: Long) = visible && t >= startMs && t < endMs
     val isAttachedAudio: Boolean get() = kind == LayerKind.AUDIO && parentId != null
 }
+
+/**
+ * A track: one row of the timeline, holding any number of clips that don't overlap.
+ * Picture tracks (video, text, adjustment) sit above audio tracks; higher tracks are drawn
+ * in front. Called "Lane" in code because "Track" already means a keyframed property.
+ */
+data class Lane(
+    val id: Long,
+    val audio: Boolean,
+    val visible: Boolean = true,
+    val audioOpen: Boolean = false, // picture track: show its clips' sound underneath
+)
+
+/** A timeline row: a track, or the sound row under a picture track. */
+data class Row(val lane: Lane, val sound: Boolean = false)
 
 enum class MediaKind { VIDEO, AUDIO }
 
@@ -89,6 +108,7 @@ enum class EditMode { INSERT, OVERWRITE, ADD, APPEND }
 /** A frozen copy of the whole edit. Used for undo history and for saving to disk. */
 data class Project(
     val layers: List<Layer> = emptyList(),
+    val lanes: List<Lane> = emptyList(),
     val canvasW: Int = 1080,
     val canvasH: Int = 1920,
     val hasCanvas: Boolean = false,
@@ -110,6 +130,8 @@ data class Project(
 class EditorState(initial: Project = Project()) {
     val layers = mutableStateListOf<Layer>()
     val media = mutableStateListOf<MediaRef>()
+    /** Tracks, top row first: picture tracks, then audio tracks. */
+    val lanes = mutableStateListOf<Lane>()
 
     // ---------- selection ----------
     // Normal mode: tapping a layer selects just that one.
@@ -171,19 +193,23 @@ class EditorState(initial: Project = Project()) {
 
     init {
         restore(initial)
+        lanes.removeAll { ln -> layers.none { it.parentId == null && it.lane == ln.id } }
         history += snapshot(); index = 0
     }
 
     /** True if there are edits not yet recorded as an undo step. */
     val hasPendingChanges: Boolean get() = history[index] != snapshot()
 
-    fun snapshot() = Project(layers.toList(), canvasW, canvasH, hasCanvas, nextId, clipCount, textCount, fps, media.toList())
+    fun snapshot() = Project(layers.toList(), lanes.toList(), canvasW, canvasH, hasCanvas, nextId, clipCount, textCount, fps, media.toList())
 
     private fun restore(p: Project) {
         layers.clear(); layers.addAll(p.layers)
+        lanes.clear(); lanes.addAll(p.lanes)
         media.clear(); media.addAll(p.media)
         canvasW = p.canvasW; canvasH = p.canvasH; hasCanvas = p.hasCanvas
-        nextId = maxOf(nextId, p.nextId); clipCount = p.clipCount; textCount = p.textCount; fps = p.fps
+        nextId = maxOf(nextId, p.nextId, (p.layers.maxOfOrNull { it.id } ?: 0) + 1, (p.lanes.maxOfOrNull { it.id } ?: 0) + 1)
+        clipCount = p.clipCount; textCount = p.textCount; fps = p.fps
+        normalize()
         selection.removeAll { id -> layers.none { it.id == id } }
         if (layers.none { it.id == primary }) primary = selection.lastOrNull()
         if (selection.isEmpty()) selectMode = false
@@ -196,6 +222,8 @@ class EditorState(initial: Project = Project()) {
 
     /** Record the current state as an undo step (if anything changed since the last one). */
     fun commit() {
+        lanes.removeAll { ln -> layers.none { it.parentId == null && it.lane == ln.id } } // empty tracks go
+        normalize()
         val s = snapshot()
         if (history[index] == s) return
         while (history.lastIndex > index) history.removeAt(history.lastIndex) // drop redo branch
@@ -233,18 +261,81 @@ class EditorState(initial: Project = Project()) {
     fun find(id: Long) = layers.firstOrNull { it.id == id }
     fun children(videoId: Long) = layers.filter { it.parentId == videoId }
 
-    /** Rows as drawn in the timeline: each top-level layer, with its audio under it when open. */
-    fun rows(): List<Layer> = buildList {
-        for (l in layers) {
-            if (l.parentId != null) continue
-            add(l)
-            if (l.kind == LayerKind.VIDEO && l.audioOpen) addAll(children(l.id))
+    /** Rows as drawn in the timeline: each track, with its clips' sound under it when open. */
+    fun rows(): List<Row> = buildList {
+        for (ln in lanes) {
+            add(Row(ln))
+            if (!ln.audio && ln.audioOpen && soundIn(ln.id).isNotEmpty()) add(Row(ln, sound = true))
         }
     }
 
-    /** [ids] plus the attached audio of any clips among them (so the sound moves with the picture). */
-    fun withLinked(ids: Collection<Long>): Set<Long> =
-        ids.toSet() + layers.filter { it.parentId != null && it.parentId in ids }.map { it.id }
+    /** Which timeline row a layer is drawn on (-1 if its row is hidden, e.g. closed sound). */
+    fun rowOf(id: Long): Int {
+        val l = find(id) ?: return -1
+        val laneId = laneOf(l)
+        return rows().indexOfFirst { it.lane.id == laneId && it.sound == (l.parentId != null) }
+    }
+
+    fun lane(id: Long) = lanes.firstOrNull { it.id == id }
+    /** The clips on a track (not their attached sound). */
+    fun clipsIn(laneId: Long) = layers.filter { it.parentId == null && it.lane == laneId }
+    /** The attached sound of the clips on a track. */
+    fun soundIn(laneId: Long): List<Layer> {
+        val ids = clipsIn(laneId).map { it.id }.toSet()
+        return layers.filter { it.parentId in ids }
+    }
+    /** The track a layer is on (attached audio: its clip's track). */
+    fun laneOf(l: Layer): Long = l.parentId?.let { find(it)?.lane } ?: l.lane
+
+    /**
+     * [ids] plus everything linked to them: a clip's linked sound, and for linked sound, its
+     * clip (and that clip's other linked sound). Unlinked sound is on its own.
+     */
+    fun withLinked(ids: Collection<Long>): Set<Long> {
+        val out = ids.toMutableSet()
+        for (id in ids) find(id)?.let { l -> if (l.parentId != null && l.linked) out += l.parentId }
+        out += layers.filter { it.parentId != null && it.linked && it.parentId in out }.map { it.id }
+        return out
+    }
+
+    // ---------- tracks ----------
+
+    /** Make a new track at [index] in [lanes] (clamped to its group: picture above audio). */
+    private fun newLane(audio: Boolean, index: Int, visible: Boolean = true): Lane {
+        val firstAudio = lanes.indexOfFirst { it.audio }.let { if (it < 0) lanes.size else it }
+        val at = if (audio) index.coerceIn(firstAudio, lanes.size) else index.coerceIn(0, firstAudio)
+        val ln = Lane(nextId++, audio, visible)
+        lanes.add(at, ln)
+        return ln
+    }
+
+    private fun topOfGroup(audio: Boolean) = if (audio) lanes.indexOfFirst { it.audio }.let { if (it < 0) lanes.size else it } else 0
+    private fun group(audio: Boolean) = lanes.filter { it.audio == audio }
+
+    /** True if nothing on track [laneId] (other than [ignore]) overlaps [a, b). */
+    private fun free(laneId: Long, a: Long, b: Long, ignore: Set<Long> = emptySet()) =
+        layers.none { it.parentId == null && it.lane == laneId && it.id !in ignore && it.startMs < b && it.endMs > a }
+
+    /**
+     * Keep things tidy after any change: every clip on a real track (old projects get one
+     * track per layer, in their old row order), picture tracks above audio tracks, and the
+     * layer list in drawing order (top track first; attached sound at the end).
+     */
+    private fun normalize() {
+        val known = lanes.map { it.id }.toMutableSet()
+        for (l in layers.toList()) {
+            if (l.parentId != null || l.lane in known) continue
+            val ln = Lane(nextId++, l.kind == LayerKind.AUDIO, audioOpen = l.audioOpen)
+            lanes.add(ln); known += ln.id
+            update(l.id) { it.copy(lane = ln.id) }
+        }
+        val sortedLanes = lanes.filter { !it.audio } + lanes.filter { it.audio }
+        if (sortedLanes != lanes.toList()) { lanes.clear(); lanes.addAll(sortedLanes) }
+        val order = lanes.withIndex().associate { it.value.id to it.index }
+        val sorted = layers.filter { it.parentId == null }.sortedBy { order[it.lane] ?: Int.MAX_VALUE } +
+            layers.filter { it.parentId != null }
+        if (sorted.map { it.id } != layers.map { it.id }) { layers.clear(); layers.addAll(sorted) }
+    }
 
     fun update(id: Long, f: (Layer) -> Layer) {
         val i = layers.indexOfFirst { it.id == id }
@@ -304,43 +395,44 @@ class EditorState(initial: Project = Project()) {
         // whole frames only, so the clip's end lands on a frame too
         val len = frameToMs(((m.outMs - m.inMs) * fps / 1000.0).toLong(), fps).coerceIn(100, m.outMs - m.inMs)
         var at = snapToFrame(atMs.coerceAtLeast(0), fps)
-        var rowIndex = 0
+        val kind = m.kind.layerKind
+        val audio = kind == LayerKind.AUDIO
+        val inGroup = { l: Layer -> l.parentId == null && (l.kind == LayerKind.AUDIO) == audio }
+        // the track the selected clip is on, if it's the right sort of track
+        val selectedLane = selected?.let { find(it.parentId ?: it.id) }?.lane?.let(::lane)?.takeIf { it.audio == audio }
 
-        when (mode) {
-            EditMode.ADD -> Unit // just place it
+        val target: Lane = when (mode) {
+            EditMode.ADD -> newLane(audio, if (audio) lanes.size else 0) // its own new track
             EditMode.APPEND -> {
-                at = snapToFrame(layers.filter { it.parentId == null && it.kind == m.kind.layerKind }.maxOfOrNull { it.endMs } ?: 0L, fps)
+                val last = layers.filter(inGroup).maxByOrNull { it.endMs }
+                at = snapToFrame(last?.endMs ?: 0L, fps)
+                last?.lane?.let(::lane) ?: group(audio).firstOrNull() ?: newLane(audio, topOfGroup(audio))
             }
             EditMode.INSERT -> {
                 for (l in layers.toList()) if (l.startMs < at && l.endMs > at) splitRaw(l.id, at)
                 val ids = layers.filter { it.startMs >= at }.map { it.id }
                 ids.forEach { id -> update(id) { it.copy(startMs = it.startMs + len) } }
+                selectedLane ?: group(audio).firstOrNull() ?: newLane(audio, topOfGroup(audio))
             }
             EditMode.OVERWRITE -> {
-                val target = selected?.let { if (it.isAttachedAudio) find(it.parentId!!) else it }
-                    ?.takeIf { it.kind == m.kind.layerKind && it.parentId == null }
-                    ?: layers.firstOrNull { it.parentId == null && it.kind == m.kind.layerKind && it.activeAt(at) }
-                if (target != null) {
-                    rowIndex = layers.indexOfFirst { it.id == target.id }.coerceAtLeast(0)
-                    for (id in withLinked(listOf(target.id))) removeRange(id, at, at + len)
-                    // keep the row slot: re-find where the target's remains sit
-                    rowIndex = layers.indexOfFirst { it.id == target.id }.let { if (it < 0) rowIndex else it }
-                }
+                val ln = selectedLane
+                    ?: layers.firstOrNull { inGroup(it) && it.activeAt(at) }?.lane?.let(::lane)
+                    ?: group(audio).firstOrNull() ?: newLane(audio, topOfGroup(audio))
+                // clear that stretch of the track (and the sound linked to what's cut)
+                val hit = clipsIn(ln.id).filter { it.startMs < at + len && it.endMs > at }.map { it.id }
+                for (id in withLinked(hit)) removeRange(id, at, at + len)
+                ln
             }
         }
 
         val name = m.name.ifBlank { if (m.kind == MediaKind.VIDEO) "Clip ${++clipCount}" else "Audio" }
         val main = Layer(
-            id = nextId++, kind = m.kind.layerKind, name = name, startMs = at, durationMs = len,
-            uri = m.uri, sourceInMs = m.inMs, sourceDurationMs = m.durationMs,
+            id = nextId++, kind = kind, name = name, startMs = at, durationMs = len,
+            uri = m.uri, sourceInMs = m.inMs, sourceDurationMs = m.durationMs, lane = target.id, visible = target.visible,
         )
-        if (m.kind == MediaKind.VIDEO) {
-            layers.add(rowIndex.coerceIn(0, topLevelEnd()), main)
-            if (m.hasAudio) {
-                layers.add(main.copy(id = nextId++, kind = LayerKind.AUDIO, name = "$name audio", parentId = main.id))
-            }
-        } else {
-            layers.add(topLevelEnd(), main) // music goes to the bottom row
+        layers.add(main)
+        if (m.kind == MediaKind.VIDEO && m.hasAudio) {
+            layers.add(main.copy(id = nextId++, kind = LayerKind.AUDIO, name = "$name audio", parentId = main.id, visible = true))
         }
         selectedId = main.id
         commit()
@@ -348,7 +440,6 @@ class EditorState(initial: Project = Project()) {
     }
 
     private val MediaKind.layerKind get() = if (this == MediaKind.VIDEO) LayerKind.VIDEO else LayerKind.AUDIO
-    private fun topLevelEnd() = layers.indexOfFirst { it.parentId != null }.let { if (it < 0) layers.size else it }
 
     /** Remove the part of a layer between [a] and [b] (timeline time). */
     private fun removeRange(id: Long, a: Long, b: Long) {
@@ -376,7 +467,7 @@ class EditorState(initial: Project = Project()) {
     fun addAdjustment(atMs: Long): Long {
         val l = Layer(
             id = nextId++, kind = LayerKind.ADJUST, name = "Adjustment ${layers.count { it.kind == LayerKind.ADJUST } + 1}",
-            startMs = atMs, durationMs = 3000,
+            startMs = atMs, durationMs = 3000, lane = newLane(false, 0).id,
         )
         layers.add(0, l)
         selectedId = l.id
@@ -392,7 +483,7 @@ class EditorState(initial: Project = Project()) {
     fun addText(atMs: Long): Long {
         val l = Layer(
             id = nextId++, kind = LayerKind.TEXT, name = "Text ${++textCount}",
-            startMs = atMs, durationMs = 3000, text = "Text",
+            startMs = atMs, durationMs = 3000, text = "Text", lane = newLane(false, 0).id,
         )
         layers.add(0, l)
         selectedId = l.id
@@ -402,7 +493,7 @@ class EditorState(initial: Project = Project()) {
 
     // ---------- cutting ----------
 
-    /** Cut one layer at [t], nothing else. The right half goes just above it. Returns its id. */
+    /** Cut one layer at [t], nothing else. The right half stays on the same track. Returns its id. */
     private fun splitRaw(id: Long, t: Long): Long? {
         val i = layers.indexOfFirst { it.id == id }
         if (i < 0) return null
@@ -425,11 +516,11 @@ class EditorState(initial: Project = Project()) {
         return right.id
     }
 
-    /** Cut a layer at [t]. A clip's attached audio is cut at the same point. */
+    /** Cut a layer at [t]. A clip's linked sound is cut at the same point. */
     fun split(id: Long, t: Long, commitAfter: Boolean = true): Boolean {
         val l = find(id) ?: return false
         if (t <= l.startMs + 50 || t >= l.endMs - 50) return false
-        val kids = if (l.kind == LayerKind.VIDEO) children(id) else emptyList()
+        val kids = if (l.kind == LayerKind.VIDEO) children(id).filter { it.linked } else emptyList()
         val right = splitRaw(id, t) ?: return false
         for (k in kids) {
             val kr = splitRaw(k.id, t) ?: continue
@@ -440,18 +531,15 @@ class EditorState(initial: Project = Project()) {
     }
 
     fun duplicate(id: Long) {
-        val c = duplicateOne(id) ?: return
-        selectedId = c
-        commit()
+        selection.clear(); selection.add(id); primary = id
+        duplicateSelected()
     }
 
-    /** Copy a layer (just above the original); a clip's attached audio is copied with it. */
-    private fun duplicateOne(id: Long): Long? {
-        val i = layers.indexOfFirst { it.id == id }
-        if (i < 0) return null
-        val src = layers[i]
-        val copy = src.copy(id = nextId++, name = src.name + " copy")
-        layers.add(i, copy)
+    /** Copy a clip onto [laneId]; its sound is copied with it. */
+    private fun duplicateOne(id: Long, laneId: Long): Long? {
+        val src = find(id) ?: return null
+        val copy = src.copy(id = nextId++, name = src.name + " copy", lane = laneId)
+        layers.add(copy)
         if (src.kind == LayerKind.VIDEO) {
             children(id).forEach { c -> layers.add(c.copy(id = nextId++, parentId = copy.id)) }
         }
@@ -472,33 +560,181 @@ class EditorState(initial: Project = Project()) {
         return true
     }
 
-    /** Duplicate every selected layer (each copy goes just above its original); copies become the selection. */
+    /**
+     * Duplicate every selected clip. The copies go on a new track just above each original's
+     * track (same times), so they stack on top; they become the selection.
+     */
     fun duplicateSelected() {
-        val ids = selection.toList()
-        val copies = ids.mapNotNull { duplicateOne(it) }
-        if (copies.isEmpty()) return
+        val ids = selection.mapNotNull { find(it) }.map { it.parentId?.takeIf { _ -> it.linked } ?: it.id }.distinct()
+        val tops = ids.mapNotNull { find(it) }.filter { it.parentId == null }
+        if (tops.isEmpty()) return
+        val copies = mutableListOf<Long>()
+        for ((laneId, clips) in tops.groupBy { it.lane }) {
+            val src = lane(laneId) ?: continue
+            val ln = newLane(src.audio, lanes.indexOf(src), src.visible)
+            clips.forEach { c -> duplicateOne(c.id, ln.id)?.let(copies::add) }
+        }
         selection.clear(); selection.addAll(copies); primary = copies.last()
         commit()
     }
 
-    /** Delete every selected layer (a clip takes its attached audio with it). */
-    fun deleteSelected() {
-        val ids = selection.toSet()
-        layers.removeAll { it.id in ids || it.parentId in ids }
+    /**
+     * Delete every selected clip, with its linked sound. Sound that isn't linked stays, as a
+     * clip of its own on an audio track.
+     * [ripple]: also close the gaps — later clips on the same track move back to fill them.
+     */
+    fun deleteSelected(ripple: Boolean = false) {
+        val gone = withLinked(selection)
+        // sound left behind by a deleted clip becomes standalone
+        for (k in layers.filter { it.parentId in gone && it.id !in gone }) {
+            val home = group(true).firstOrNull { free(it.id, k.startMs, k.endMs) } ?: newLane(true, lanes.size)
+            update(k.id) { it.copy(parentId = null, lane = home.id, linked = true) }
+        }
+        if (ripple) {
+            val removed = layers.filter { it.id in gone && it.parentId == null }
+            for ((laneId, holes) in removed.groupBy { it.lane }) {
+                for (c in clipsIn(laneId).filter { it.id !in gone }) {
+                    val back = holes.filter { it.endMs <= c.startMs }.sumOf { it.durationMs }
+                    if (back == 0L) continue
+                    for (id in withLinked(listOf(c.id))) update(id) { it.copy(startMs = (it.startMs - back).coerceAtLeast(0)) }
+                }
+            }
+        }
+        layers.removeAll { it.id in gone }
         clearSelection()
         commit()
     }
 
-    /** Move every layer in [origStarts] by the same amount (clamped so none goes before 0). */
+    /**
+     * Move every layer in [origStarts] by the same amount — but not before 0:00, and not into
+     * another clip on the same track (they stop at its edge).
+     */
     fun moveGroup(origStarts: Map<Long, Long>, deltaMs: Long) {
-        val d = deltaMs.coerceAtLeast(-(origStarts.values.minOrNull() ?: 0L))
+        var lo = -(origStarts.values.minOrNull() ?: 0L)
+        var hi = Long.MAX_VALUE
+        for ((id, s0) in origStarts) {
+            val l = find(id) ?: continue
+            if (l.parentId != null) continue
+            val e0 = s0 + l.durationMs
+            for (o in clipsIn(l.lane)) {
+                if (o.id in origStarts) continue
+                if (o.endMs <= s0) lo = maxOf(lo, o.endMs - s0)
+                else if (o.startMs >= e0) hi = minOf(hi, o.startMs - e0)
+            }
+        }
+        val d = if (lo > hi) 0L else deltaMs.coerceIn(lo, hi)
         origStarts.forEach { (id, start) -> update(id) { it.copy(startMs = snapToFrame(start + d, fps)) } }
     }
 
+    /**
+     * Move the clips among [ids] [steps] tracks up (-) or down (+), keeping picture on picture
+     * tracks and sound on audio tracks. Going past the top/bottom track makes a new one.
+     * Refused (false) if a clip would land on another clip.
+     */
+    fun moveToLane(ids: Collection<Long>, steps: Int): Boolean {
+        if (steps == 0) return false
+        val moving = ids.mapNotNull { find(it) }.filter { it.parentId == null }
+        if (moving.isEmpty()) return false
+        val movingIds = moving.map { it.id }.toSet()
+        // work out each clip's target position within its group, adding tracks if needed
+        val plan = mutableMapOf<Long, Int>()
+        for (audio in listOf(false, true)) {
+            val g = group(audio)
+            val mine = moving.filter { (it.kind == LayerKind.AUDIO) == audio }
+            if (mine.isEmpty()) continue
+            for (c in mine) plan[c.id] = g.indexOfFirst { it.id == c.lane } + steps
+        }
+        // check for collisions on existing tracks
+        for (c in moving) {
+            val g = group(c.kind == LayerKind.AUDIO)
+            val target = plan[c.id]!!
+            if (target in g.indices && !free(g[target].id, c.startMs, c.endMs, movingIds)) return false
+        }
+        // new tracks above / below where needed
+        for (audio in listOf(false, true)) {
+            val mine = moving.filter { (it.kind == LayerKind.AUDIO) == audio }
+            if (mine.isEmpty()) continue
+            val above = -(mine.minOf { plan[it.id]!! }).coerceAtMost(0)
+            repeat(above) { newLane(audio, topOfGroup(audio)) }
+            if (above > 0) mine.forEach { plan[it.id] = plan[it.id]!! + above }
+            val g = group(audio)
+            val below = mine.maxOf { plan[it.id]!! } - g.lastIndex
+            repeat(below.coerceAtLeast(0)) { newLane(audio, if (audio) lanes.size else topOfGroup(true)) }
+        }
+        for (c in moving) {
+            val g = group(c.kind == LayerKind.AUDIO)
+            update(c.id) { it.copy(lane = g[plan[c.id]!!].id, visible = g[plan[c.id]!!].visible) }
+        }
+        normalize()
+        return true
+    }
+
+    /**
+     * Ordinary trim of one edge, from the state when the finger went down ([orig]).
+     * The clip's linked partners whose same edge lines up (to within a frame) trim with it.
+     * Stops at: a minimum length, the ends of the source file, 0:00, and the neighbouring
+     * clip on the same track. [edgeMs] = where the finger wants the edge. Returns the change.
+     */
+    fun trim(orig: List<Layer>, id: Long, head: Boolean, edgeMs: Long): Long {
+        val l = orig.firstOrNull { it.id == id } ?: return 0
+        val tol = frameToMs(1, fps)
+        val origIds = orig.associateBy { it.id }
+        // linked group, as it was when the drag started
+        val groupIds = mutableSetOf(l.id)
+        if (l.parentId != null && l.linked) groupIds += l.parentId
+        groupIds += orig.filter { it.parentId != null && it.linked && it.parentId in groupIds }.map { it.id }
+        val members = groupIds.mapNotNull { origIds[it] }.filter {
+            if (head) kotlin.math.abs(it.startMs - l.startMs) <= tol else kotlin.math.abs(it.endMs - l.endMs) <= tol
+        }
+        val minLen = MIN_CLIP_MS
+        var d = snapToFrame(edgeMs, fps) - (if (head) l.startMs else l.endMs)
+        for (m in members) {
+            if (head) {
+                d = d.coerceAtMost(m.durationMs - minLen).coerceAtLeast(-m.startMs)
+                if (m.uri != null) d = d.coerceAtLeast(-m.sourceInMs)
+            } else {
+                d = d.coerceAtLeast(minLen - m.durationMs)
+                if (m.uri != null) d = d.coerceAtMost(m.sourceDurationMs - m.sourceInMs - m.durationMs)
+            }
+            if (m.parentId == null) for (o in orig) {
+                if (o.parentId != null || o.lane != m.lane || o.id in groupIds) continue
+                if (head && o.endMs <= m.startMs) d = d.coerceAtLeast(o.endMs - m.startMs)
+                if (!head && o.startMs >= m.endMs) d = d.coerceAtMost(o.startMs - m.endMs)
+            }
+        }
+        for (m in members) update(m.id) {
+            if (head) m.copy(
+                startMs = m.startMs + d, durationMs = m.durationMs - d,
+                sourceInMs = if (m.uri != null) m.sourceInMs + d else 0, text = it.text,
+            ).shiftKeys(-d)
+            else it.copy(durationMs = m.durationMs + d)
+        }
+        return d
+    }
+
     fun delete(id: Long) {
-        layers.removeAll { it.id == id || it.parentId == id }
-        if (id in selection) toggleSelect(id)
-        commit()
+        selection.clear(); selection.add(id); primary = id
+        deleteSelected()
+    }
+
+    // ---------- selecting several at once ----------
+
+    /** Clips you'd pick by hand: everything except sound that's linked to a clip. */
+    private fun pickable() = layers.filter { !(it.parentId != null && it.linked) }
+
+    /** Select every clip starting at or after [fromMs] (after = true), or at or before it. */
+    fun selectFrom(fromMs: Long, after: Boolean) {
+        val ids = pickable().filter { if (after) it.startMs >= fromMs else it.startMs <= fromMs }.map { it.id }
+        selectOnly(ids)
+    }
+
+    fun selectAll() = selectOnly(pickable().map { it.id })
+
+    private fun selectOnly(ids: List<Long>) {
+        val keep = primary?.takeIf { it in ids }
+        selection.clear(); selection.addAll(ids)
+        primary = keep ?: ids.lastOrNull()
+        selectMode = true
     }
 
     /** Set an animatable property at a timeline time (auto-keys if the property is animated). */
@@ -526,6 +762,30 @@ class EditorState(initial: Project = Project()) {
         commit()
     }
 
+    /** Show/hide a whole track (or, [sound] = true, the sound under a picture track). */
+    fun toggleLaneVisible(laneId: Long, sound: Boolean = false) {
+        if (sound) {
+            val kids = soundIn(laneId)
+            val on = kids.none { it.visible }
+            kids.forEach { k -> update(k.id) { it.copy(visible = on) } }
+        } else {
+            val i = lanes.indexOfFirst { it.id == laneId }
+            if (i < 0) return
+            val on = !lanes[i].visible
+            lanes[i] = lanes[i].copy(visible = on)
+            clipsIn(laneId).forEach { c -> update(c.id) { it.copy(visible = on) } }
+        }
+        commit()
+    }
+
+    /** Link (or unlink) all the sound under a picture track to its clips. */
+    fun setLaneLinked(laneId: Long, linked: Boolean) {
+        soundIn(laneId).forEach { k -> update(k.id) { it.copy(linked = linked) } }
+        commit()
+    }
+
+    fun laneLinked(laneId: Long) = soundIn(laneId).let { k -> k.isNotEmpty() && k.all { it.linked } }
+
     // ---------- trim mode (DaVinci-style) ----------
     //
     // Drags in trim mode work from a snapshot taken when the finger went down ([orig]), so
@@ -535,7 +795,7 @@ class EditorState(initial: Project = Project()) {
     private fun syncedChildren(orig: List<Layer>, l: Layer): List<Layer> {
         val tol = frameToMs(1, fps)
         return orig.filter {
-            it.parentId == l.id && kotlin.math.abs(it.startMs - l.startMs) <= tol &&
+            it.parentId == l.id && it.linked && kotlin.math.abs(it.startMs - l.startMs) <= tol &&
                 kotlin.math.abs(it.sourceInMs - l.sourceInMs) <= tol
         }
     }
@@ -665,25 +925,34 @@ class EditorState(initial: Project = Project()) {
         commit()
     }
 
-    /** Show/hide a clip's audio row. */
-    fun toggleAudioOpen(id: Long) {
-        update(id) { it.copy(audioOpen = !it.audioOpen) }
+    /** Show/hide the sound row under a picture track. */
+    fun toggleLaneAudio(laneId: Long) {
+        val i = lanes.indexOfFirst { it.id == laneId }
+        if (i < 0) return
+        lanes[i] = lanes[i].copy(audioOpen = !lanes[i].audioOpen)
         commit()
     }
 
-    /** Move a row up (-1) or down (+1) among the top-level rows. Committed when the drag ends. */
-    fun moveRow(id: Long, delta: Int) {
-        val top = layers.filter { it.parentId == null }
-        val i = top.indexOfFirst { it.id == id }
+    /** Old name: show/hide the sound row of the track this clip is on. */
+    fun toggleAudioOpen(id: Long) = find(id)?.let { toggleLaneAudio(laneOf(it)) }
+
+    /** Move a track up (-1) or down (+1) among tracks of its kind. Committed when the drag ends. */
+    fun moveLane(laneId: Long, delta: Int) {
+        val i = lanes.indexOfFirst { it.id == laneId }
         val j = i + delta
-        if (i < 0 || j !in top.indices) return
-        val a = layers.indexOfFirst { it.id == top[i].id }
-        val b = layers.indexOfFirst { it.id == top[j].id }
-        val la = layers[a]; layers[a] = layers[b]; layers[b] = la
+        if (i < 0 || j !in lanes.indices || lanes[j].audio != lanes[i].audio) return
+        val a = lanes[i]; lanes[i] = lanes[j]; lanes[j] = a
+        normalize()
     }
+
+    /** Old name: move the track this clip is on. */
+    fun moveRow(id: Long, delta: Int) = find(id)?.let { moveLane(laneOf(it), delta) }
 }
 
 private fun Int.even() = this - (this % 2)
+
+/** Shortest a clip can be trimmed to. */
+const val MIN_CLIP_MS = 100L
 
 /** What we learn about a file when it's imported. */
 data class ClipInfo(

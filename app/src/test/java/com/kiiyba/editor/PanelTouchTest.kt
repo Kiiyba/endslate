@@ -81,7 +81,7 @@ class PanelTouchTest {
         // double-tap the clip to open its panel
         rule.onRoot().performTouchInput {
             val dp = density
-            val row = state.rows().indexOfFirst { it.id == clip.id }
+            val row = state.rowOf(clip.id)
             val p = Offset(46 * dp + 116 * dp + 30 * dp, (30 + 46 * row + 23) * dp)
             click(p); advanceEventTime(120); click(p)
         }

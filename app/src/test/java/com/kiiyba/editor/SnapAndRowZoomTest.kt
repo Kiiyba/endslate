@@ -43,13 +43,16 @@ class SnapAndRowZoomTest {
     fun slowDragOfAClipWithSoundMovesSmoothly() {
         val (state, _) = setUp()
         val clip = state.layers.first { it.kind == LayerKind.VIDEO && it.startMs == 0L }
+        // the other clip butts up against this one on the same track; give it its own track
+        state.moveToLane(listOf(state.layers.first { it.kind == LayerKind.VIDEO && it.id != clip.id }.id), -1)
+        state.commit()
         state.selectedId = clip.id
         rule.waitForIdle()
         rule.onRoot().performTouchInput {
             val dp = density
             val labelW = 116 * dp
             val px = (width - labelW) / (state.totalMs * 1.12f)
-            val rowY = (30 + 46 * state.rows().indexOfFirst { it.id == clip.id } + 23) * dp
+            val rowY = (30 + 46 * state.rowOf(clip.id) + 23) * dp
             down(Offset(labelW + 1_500 * px, rowY))
             moveBy(Offset(40 * dp, 0f)) // past the touch slop and off the 0:00 snap
         }
@@ -73,7 +76,13 @@ class SnapAndRowZoomTest {
     @Test
     fun verticalPinchMakesRowsTaller() {
         val (state, _) = setUp()
-        val second = state.rows()[1]
+        // put the second clip on its own track above, at the start
+        val b = state.layers.first { it.kind == LayerKind.VIDEO && it.startMs > 0 }
+        state.moveToLane(listOf(b.id), -1)
+        state.update(b.id) { it.copy(startMs = 0) }
+        state.commit()
+        rule.waitForIdle()
+        val second = state.layers.first { it.kind == LayerKind.VIDEO && it.id != b.id }
         val y = (30 + 46 + 40) * 1f // near the bottom of row 1 (dp)
         // before: that spot is on row 1
         rule.onRoot().performTouchInput { click(Offset(116 * density + 10 * density, y * density)) }

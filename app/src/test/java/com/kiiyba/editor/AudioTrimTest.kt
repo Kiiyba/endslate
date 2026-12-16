@@ -44,7 +44,7 @@ class AudioTrimTest {
             val dp = density
             val labelW = 116 * dp
             val px = (width - labelW) / (state.totalMs * 1.12f)
-            val row = state.rows().indexOfFirst { it.id == second.id }
+            val row = state.rowOf(second.id)
             val y = (30 + 46 * row + 23) * dp
             val x = labelW + second.startMs * px + 5 * dp // on its left handle
             swipe(Offset(x, y), Offset(x + 60 * dp, y), 300)

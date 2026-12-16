@@ -152,6 +152,13 @@ object ProjectStore {
                 })
             }
         })
+        put("lanes", JSONArray().apply {
+            p.lanes.forEach { ln ->
+                put(JSONObject().apply {
+                    put("id", ln.id); put("audio", ln.audio); put("visible", ln.visible); put("audioOpen", ln.audioOpen)
+                })
+            }
+        })
         put("layers", JSONArray().apply {
             p.layers.forEach { l ->
                 put(JSONObject().apply {
@@ -163,6 +170,8 @@ object ProjectStore {
                     l.parentId?.let { put("parent", it) }
                     if (l.audioOpen) put("audioOpen", true)
                     if (l.blend != Blend.NORMAL) put("blend", l.blend.name)
+                    if (l.lane != 0L) put("lane", l.lane)
+                    if (!l.linked) put("linked", false)
                     put("tracks", JSONObject().apply {
                         l.tracks.forEach { (prop, tr) ->
                             put(prop.key, JSONObject().apply {
@@ -221,6 +230,8 @@ object ProjectStore {
                 parentId = if (l.has("parent")) l.getLong("parent") else null,
                 audioOpen = l.optBoolean("audioOpen", false),
                 blend = runCatching { Blend.valueOf(l.optString("blend", "NORMAL")) }.getOrDefault(Blend.NORMAL),
+                lane = l.optLong("lane", 0L),
+                linked = l.optBoolean("linked", true),
             )
         }
         var nextId = o.optLong("nextId", (layers.maxOfOrNull { it.id } ?: 0) + 1)
@@ -249,8 +260,16 @@ object ProjectStore {
                 MediaRef(id = nextId++, uri = v.uri!!, kind = MediaKind.VIDEO, name = v.name, durationMs = v.sourceDurationMs)
             }
         }
+        // Before tracks (1.2), every layer was its own row: no "lanes" here, and the editor
+        // gives each layer a track of its own when it loads, keeping the old look.
+        val lanesArr = o.optJSONArray("lanes")
+        val lanes = if (lanesArr == null) emptyList() else (0 until lanesArr.length()).map { i ->
+            val ln = lanesArr.getJSONObject(i)
+            Lane(ln.getLong("id"), ln.optBoolean("audio"), ln.optBoolean("visible", true), ln.optBoolean("audioOpen", false))
+        }
         return Project(
             layers = allLayers,
+            lanes = lanes,
             canvasW = o.optInt("canvasW", 1080),
             canvasH = o.optInt("canvasH", 1920),
             hasCanvas = o.optBoolean("hasCanvas", layers.isNotEmpty()),

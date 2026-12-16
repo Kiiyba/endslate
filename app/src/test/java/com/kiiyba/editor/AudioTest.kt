@@ -38,11 +38,12 @@ class AudioTest {
         val s = twoClips()
         val a = s.video("A")
         assertEquals(1, s.children(a.id).size)
-        assertEquals(2, s.rows().size)                        // audio rows hidden
+        assertEquals(1, s.rows().size)                        // both clips on one track; sound hidden
         s.toggleAudioOpen(a.id)
         val rows = s.rows()
-        assertEquals(3, rows.size)
-        assertEquals(a.id, rows[rows.indexOfFirst { it.isAttachedAudio } - 1].id) // right under its clip
+        assertEquals(2, rows.size)
+        assertTrue(rows[1].sound && rows[1].lane.id == a.lane) // the sound row, right under its track
+        assertEquals(1, s.rowOf(s.children(a.id)[0].id))
     }
 
     @Test
@@ -63,11 +64,14 @@ class AudioTest {
     }
 
     @Test
-    fun movingAClipMovesItsAudio_movingAudioMovesOnlyAudio() {
+    fun linkedSoundAndClipMoveTogether_unlinkedSoundMovesAlone() {
         val s = twoClips()
         val a = s.video("A")
         val snd = s.children(a.id)[0]
         assertEquals(setOf(a.id, snd.id), s.withLinked(listOf(a.id)))
+        assertEquals(setOf(a.id, snd.id), s.withLinked(listOf(snd.id))) // grabbing the sound brings the clip
+        s.setLaneLinked(a.lane, false)
+        assertEquals(setOf(a.id), s.withLinked(listOf(a.id)))
         assertEquals(setOf(snd.id), s.withLinked(listOf(snd.id)))
     }
 
@@ -111,7 +115,7 @@ class AudioTest {
         val id = s.place(pool.id, 1500, EditMode.ADD)!!
         val added = s.find(id)!!
         assertEquals(1500L, added.startMs)
-        assertEquals(added.id, s.rows().first().id)            // on top
+        assertEquals(0, s.rowOf(added.id))                    // on a new track, on top
         before.forEach { assertEquals(it, s.find(it.id)) }    // everything else untouched
     }
 
@@ -121,7 +125,7 @@ class AudioTest {
         val pool = s.addToPool(song)
         s.place(pool.id, 0, EditMode.APPEND)
         val music = s.layers.first { it.kind == LayerKind.AUDIO && it.parentId == null }
-        assertEquals(music.id, s.rows().last().id)            // bottom row
+        assertEquals(s.rows().lastIndex, s.rowOf(music.id))  // its own track, at the bottom
     }
 
     @Test

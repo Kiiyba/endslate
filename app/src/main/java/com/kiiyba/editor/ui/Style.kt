@@ -32,7 +32,7 @@ object Palette {
     val Adjust = Color(0xFF9B83D6)
 }
 
-enum class Glyph { PLAY, PAUSE, ADD_VIDEO, ADD_TEXT, SPLIT, LAYER, EXPORT, TRASH, DUPLICATE, EYE, EYE_OFF, CLOSE, UNDO, REDO, NEW, GRID, MORE, MEDIA, MUSIC, SETTINGS, TRIM, COPY, PASTE, PLUS, ADJUST, STEP_BACK, STEP_FWD, RESET }
+enum class Glyph { PLAY, PAUSE, ADD_VIDEO, ADD_TEXT, SPLIT, LAYER, EXPORT, TRASH, DUPLICATE, EYE, EYE_OFF, CLOSE, UNDO, REDO, NEW, GRID, MORE, MEDIA, MUSIC, SETTINGS, TRIM, COPY, PASTE, PLUS, ADJUST, STEP_BACK, STEP_FWD, RESET, LINK, UNLINK, SELECT_AFTER, SELECT_BEFORE, SELECT_ALL, DESELECT, RIPPLE_DELETE }
 
 /**
  * Hand-drawn line icons on a 24×24 grid. Drawing our own keeps the look consistent
@@ -118,6 +118,27 @@ fun GlyphIcon(g: Glyph, tint: Color = Palette.TextHi, size: Dp = 22.dp, modifier
             Glyph.ADJUST -> { // half-filled circle: "affects what's below"
                 drawCircle(tint, radius = 7f * u, center = Offset(12f * u, 12f * u), style = stroke)
                 drawArc(tint, 90f, 180f, true, topLeft = Offset(5f * u, 5f * u), size = Size(14f * u, 14f * u))
+            }
+            Glyph.LINK -> { // two chain links
+                rrect(3.5f, 9f, 9f, 6f, 3f); rrect(11.5f, 9f, 9f, 6f, 3f)
+            }
+            Glyph.UNLINK -> {
+                rrect(2.5f, 9f, 7.5f, 6f, 3f); rrect(14f, 9f, 7.5f, 6f, 3f)
+                line(12f, 4f, 12f, 7f); line(12f, 17f, 12f, 20f)
+            }
+            Glyph.SELECT_AFTER -> { // |→ : from here on
+                line(5f, 5f, 5f, 19f); line(8.5f, 12f, 19f, 12f); path(15f to 8f, 19f to 12f, 15f to 16f)
+            }
+            Glyph.SELECT_BEFORE -> { // ←| : up to here
+                line(19f, 5f, 19f, 19f); line(5f, 12f, 15.5f, 12f); path(9f to 8f, 5f to 12f, 9f to 16f)
+            }
+            Glyph.SELECT_ALL -> { // dashed box
+                rrect(4f, 5f, 16f, 14f, 2.5f); rrect(8f, 9f, 8f, 6f, 1.5f)
+            }
+            Glyph.DESELECT -> { line(6f, 6f, 18f, 18f); line(18f, 6f, 6f, 18f) }
+            Glyph.RIPPLE_DELETE -> { // bin with a "close the gap" arrow
+                rrect(7f, 7.5f, 10f, 12f, 2f); line(5f, 7.5f, 19f, 7.5f); line(10f, 5f, 14f, 5f)
+                path(3f to 16.5f, 1.5f to 18f, 3f to 19.5f)
             }
             Glyph.RESET -> { // ↺ an open circle with an arrowhead
                 drawArc(tint, -60f, 300f, false, topLeft = Offset(5f * u, 5f * u), size = Size(14f * u, 14f * u), style = stroke)

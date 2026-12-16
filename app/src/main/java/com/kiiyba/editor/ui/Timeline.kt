@@ -46,6 +46,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.kiiyba.editor.Row
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
@@ -144,7 +148,7 @@ fun Timeline(
         val fit = trackW / (total * 1.12f)
         val px = zoom ?: fit
         val maxScrollX = max(0f, total * px - trackW * 0.6f)
-        val rows = state.rows() // top-level layers, each with its audio row under it when open
+        val rows = state.rows() // tracks, each with its sound row under it when open
         val maxScrollY = max(0f, (rows.size + 1) * rowHpx - areaH)
         if (scrollX > maxScrollX) scrollX = maxScrollX
         if (scrollY > maxScrollY) scrollY = maxScrollY
@@ -306,204 +310,251 @@ fun Timeline(
                     )
                 }
 
-                rows.forEachIndexed { index, layer ->
-                    key(layer.id) {
+                // Each clip's drag handlers: move (in time, and up/down between tracks),
+                // trim its ends, or in trim mode slip and ripple-trim.
+                fun gesturesFor(layer: Layer): Triple<Modifier, Modifier, Modifier> {
+                    val barDrag = if (trimMode) Modifier.pointerInput(layer.id, "slip") {
+                        // Trim mode: slide the middle to SLIP (same place, different frames).
+                        var orig = emptyList<Layer>()
+                        var acc = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                state.selectedId = layer.id; orig = state.layers.toList(); acc = 0f
+                                engine.pause(); engine.beginScrub(layer.id)
+                            },
+                            onDragEnd = { engine.endScrub() },
+                            onDragCancel = { engine.endScrub() },
+                        ) { change, dx ->
+                            change.consume()
+                            acc += dx
+                            // finger right = the picture moves right = earlier frames come into view
+                            state.slip(orig, layer.id, -(acc / pxNow).toLong())
+                            state.find(layer.id)?.let { l ->
+                                val at = if (l.activeAt(engine.playhead)) engine.playhead - l.startMs else 0L
+                                engine.scrubTo(l, l.sourceInMs + at)
+                            }
+                        }
+                    } else Modifier.pointerInput(layer.id) {
+                        var origStart = 0L
+                        var group = emptyMap<Long, Long>()
+                        var acc = 0f
+                        var accY = 0f
+                        var playheadAt = 0L
+                        detectDragGestures(
+                            onDragStart = {
+                                // Dragging a selected clip moves every selected clip together,
+                                // with whatever is linked to them.
+                                if (!state.isSelected(layer.id)) state.selectedId = layer.id
+                                group = state.withLinked(state.selection).mapNotNull { id -> state.find(id)?.let { id to it.startMs } }.toMap()
+                                origStart = state.find(layer.id)?.startMs ?: 0L
+                                playheadAt = engine.playhead
+                                acc = 0f; accY = 0f
+                            },
+                            onDragEnd = { state.commit() },
+                            onDragCancel = { state.commit() },
+                        ) { change, drag ->
+                            change.consume()
+                            acc += drag.x
+                            accY += drag.y
+                            // up/down past most of a row: hop to the next track (if there's room)
+                            val hop = rowHNow * 0.6f
+                            if (accY > hop || accY < -hop) {
+                                val step = if (accY > 0) 1 else -1
+                                if (state.moveToLane(group.keys, step)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                accY -= step * rowHNow
+                            }
+                            val l = state.find(layer.id) ?: return@detectDragGestures
+                            val raw = (origStart + acc / pxNow).toLong()
+                            val s = snapDelta(listOf(raw, raw + l.durationMs), group.keys, playheadAt)
+                            tick(s != 0L)
+                            state.moveGroup(group, snapToFrame(max(0L, raw + s), state.fps) - origStart)
+                        }
+                    }
+                    val leftHandle = if (trimMode) Modifier.pointerInput(layer.id, "rippleHead") {
+                        var orig = emptyList<Layer>()
+                        var acc = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { orig = state.layers.toList(); acc = 0f; engine.pause(); engine.beginScrub(layer.id) },
+                            onDragEnd = { engine.endScrub() },
+                            onDragCancel = { engine.endScrub() },
+                        ) { change, dx ->
+                            change.consume()
+                            acc += dx
+                            state.rippleTrim(orig, layer.id, head = true, requestedMs = (acc / pxNow).toLong())
+                            state.find(layer.id)?.let { l -> engine.scrubTo(l, l.sourceInMs) } // new first frame
+                        }
+                    } else Modifier.pointerInput(layer.id) {
+                        var orig = emptyList<Layer>()
+                        var acc = 0f
+                        var playheadAt = 0L
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                orig = state.layers.toList(); acc = 0f; playheadAt = engine.playhead
+                                if (state.find(layer.id)?.kind == LayerKind.VIDEO) { engine.pause(); engine.beginScrub(layer.id) }
+                            },
+                            onDragEnd = { engine.endScrub(); state.commit() },
+                            onDragCancel = { engine.endScrub(); state.commit() },
+                        ) { change, dx ->
+                            change.consume()
+                            acc += dx
+                            val o = orig.firstOrNull { it.id == layer.id } ?: return@detectHorizontalDragGestures
+                            val raw = (o.startMs + acc / pxNow).toLong()
+                            val s = snapDelta(listOf(raw), state.withLinked(listOf(o.id)), playheadAt)
+                            tick(s != 0L)
+                            // the clip and its linked sound trim together
+                            state.trim(orig, o.id, head = true, edgeMs = raw + s)
+                            if (o.kind == LayerKind.VIDEO) state.find(o.id)?.let { l -> engine.scrubTo(l, l.sourceInMs) } // new first frame
+                        }
+                    }
+                    val rightHandle = if (trimMode) Modifier.pointerInput(layer.id, "rippleTail") {
+                        var orig = emptyList<Layer>()
+                        var acc = 0f
+                        var playheadAt = 0L
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                orig = state.layers.toList(); acc = 0f; playheadAt = engine.playhead
+                                engine.pause(); engine.beginScrub(layer.id)
+                            },
+                            onDragEnd = { engine.endScrub() },
+                            onDragCancel = { engine.endScrub() },
+                        ) { change, dx ->
+                            change.consume()
+                            acc += dx
+                            val o = orig.firstOrNull { it.id == layer.id } ?: return@detectHorizontalDragGestures
+                            // snap the new end to things that stay put (not this clip, its
+                            // audio, or the layers that ripple along after it)
+                            val still = orig.filter { it.id != o.id && it.parentId != o.id && it.startMs < o.endMs }
+                            val raw = (o.endMs + acc / pxNow).toLong()
+                            val s = snapDelta(listOf(raw), emptySet(), playheadAt, still)
+                            tick(s != 0L)
+                            state.rippleTrim(orig, layer.id, head = false, requestedMs = raw + s - o.endMs)
+                            state.find(layer.id)?.let { l -> engine.scrubTo(l, l.sourceInMs + l.durationMs - frameToMs(1, state.fps)) } // new last frame
+                        }
+                    } else Modifier.pointerInput(layer.id) {
+                        var orig = emptyList<Layer>()
+                        var acc = 0f
+                        var playheadAt = 0L
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                orig = state.layers.toList(); acc = 0f; playheadAt = engine.playhead
+                                if (state.find(layer.id)?.kind == LayerKind.VIDEO) { engine.pause(); engine.beginScrub(layer.id) }
+                            },
+                            onDragEnd = { engine.endScrub(); state.commit() },
+                            onDragCancel = { engine.endScrub(); state.commit() },
+                        ) { change, dx ->
+                            change.consume()
+                            acc += dx
+                            val o = orig.firstOrNull { it.id == layer.id } ?: return@detectHorizontalDragGestures
+                            val raw = (o.endMs + acc / pxNow).toLong()
+                            val s = snapDelta(listOf(raw), state.withLinked(listOf(o.id)), playheadAt)
+                            tick(s != 0L)
+                            state.trim(orig, o.id, head = false, edgeMs = raw + s)
+                            if (o.kind == LayerKind.VIDEO) state.find(o.id)?.let { l ->
+                                engine.scrubTo(l, l.sourceInMs + l.durationMs - frameToMs(1, state.fps)) // new last frame
+                            }
+                        }
+                    }
+                    return Triple(barDrag, leftHandle, rightHandle)
+                }
+
+                val pictureLanes = state.lanes.count { !it.audio }
+                // where each row is right now (animated), for drawing the clips on it
+                val rowY = HashMap<Pair<Long, Boolean>, () -> Float>()
+                // Rows are emitted in a fixed order and placed by their index, so dragging a
+                // track's label to reorder it doesn't drop the drag when the order changes.
+                val indexOf = rows.withIndex().associate { (i, r) -> (r.lane.id to r.sound) to i }
+                for (row in rows.sortedWith(compareBy({ it.lane.id }, { it.sound }))) {
+                    val index = indexOf[row.lane.id to row.sound]!!
+                    val ln = row.lane
+                    // DaVinci-style names: V1 is the bottom picture track, A1 the top audio track
+                    val name = when {
+                        row.sound -> "Audio"
+                        ln.audio -> "A${state.lanes.filter { it.audio }.indexOfFirst { it.id == ln.id } + 1}"
+                        else -> "V${pictureLanes - state.lanes.indexOfFirst { it.id == ln.id }}"
+                    }
+                    key(ln.id, row.sound) {
                         val target = index * rowHpx
                         val animY by animateFloatAsState(
                             target, spring(stiffness = Spring.StiffnessMediumLow), label = "rowY",
                         )
-                        val y = if (draggingRow == layer.id) target + dragRowOffset else animY
-                        LayerRow(
-                            layer = layer,
+                        val dragged = draggingRow == ln.id
+                        rowY[ln.id to row.sound] = { if (dragged) target + dragRowOffset else animY }
+                        val y = if (dragged && !row.sound) target + dragRowOffset else animY
+                        val clips = if (row.sound) state.soundIn(ln.id) else state.clipsIn(ln.id)
+                        LaneRow(
+                            row = row,
+                            name = name,
                             index = index,
-                            selected = state.isSelected(layer.id),
-                            trimMode = trimMode,
-                            onLongPress = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                state.enterSelectMode(layer.id)
-                            },
-                            px = px,
-                            scrollX = scrollX,
-                            modifier = Modifier.offset { IntOffset(0, (y - scrollY).roundToInt()) },
-                            onSelect = { tapLayer(layer.id) },
-                            // Tapping a clip's name opens/closes its audio row.
-                            onLabelTap = {
-                                if (layer.kind == LayerKind.VIDEO && state.children(layer.id).isNotEmpty()) {
-                                    state.toggleAudioOpen(layer.id)
-                                } else tapLayer(layer.id)
-                            },
-                            hasAudio = layer.kind == LayerKind.VIDEO && state.children(layer.id).isNotEmpty(),
-                            trackWidth = trackW,
+                            highlighted = clips.any { state.isSelected(it.id) },
+                            visible = if (row.sound) clips.any { it.visible } else ln.visible,
+                            hasSound = !row.sound && !ln.audio && state.soundIn(ln.id).isNotEmpty(),
+                            linked = row.sound && state.laneLinked(ln.id),
                             rowH = rowH,
-                            onToggleVisible = { state.toggleVisible(layer.id) },
-                            labelDrag = if (layer.isAttachedAudio) Modifier else Modifier.pointerInput(layer.id) {
+                            modifier = Modifier.offset { IntOffset(0, (y - scrollY).roundToInt()) },
+                            onLabelTap = { if (!row.sound && !ln.audio) state.toggleLaneAudio(ln.id) },
+                            onToggleVisible = { state.toggleLaneVisible(ln.id, sound = row.sound) },
+                            onToggleLink = { state.setLaneLinked(ln.id, !state.laneLinked(ln.id)) },
+                            labelDrag = if (row.sound) Modifier else Modifier.pointerInput(ln.id) {
                                 detectVerticalDragGestures(
                                     onDragStart = {
-                                        draggingRow = layer.id; dragRowOffset = 0f
-                                        state.selectedId = layer.id
+                                        draggingRow = ln.id; dragRowOffset = 0f
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     },
-                                    onDragEnd = { draggingRow = null; dragRowOffset = 0f },
-                                    onDragCancel = { draggingRow = null; dragRowOffset = 0f },
+                                    onDragEnd = { draggingRow = null; dragRowOffset = 0f; state.commit() },
+                                    onDragCancel = { draggingRow = null; dragRowOffset = 0f; state.commit() },
                                 ) { change, dy ->
                                     change.consume()
                                     dragRowOffset += dy
-                                    // reorder among top-level rows (a clip's audio row travels with it)
-                                    val top = state.layers.filter { it.parentId == null }
-                                    val i = top.indexOfFirst { it.id == layer.id }
-                                    if (dragRowOffset > rowHNow / 2 && i < top.lastIndex) {
-                                        state.moveRow(layer.id, +1); dragRowOffset -= rowHNow
+                                    // reorder among tracks of the same kind (its sound row travels with it)
+                                    val i = state.lanes.indexOfFirst { it.id == ln.id }
+                                    if (dragRowOffset > rowHNow / 2) {
+                                        val before = state.lanes.toList()
+                                        state.moveLane(ln.id, +1)
+                                        if (state.lanes.toList() != before) dragRowOffset -= rowHNow
                                     } else if (dragRowOffset < -rowHNow / 2 && i > 0) {
-                                        state.moveRow(layer.id, -1); dragRowOffset += rowHNow
-                                    }
-                                }
-                            },
-                            barDrag = if (trimMode) Modifier.pointerInput(layer.id, "slip") {
-                                // Trim mode: slide the middle to SLIP (same place, different frames).
-                                var orig = emptyList<Layer>()
-                                var acc = 0f
-                                detectHorizontalDragGestures(
-                                    onDragStart = {
-                                        state.selectedId = layer.id; orig = state.layers.toList(); acc = 0f
-                                        engine.pause(); engine.beginScrub(layer.id)
-                                    },
-                                    onDragEnd = { engine.endScrub() },
-                                    onDragCancel = { engine.endScrub() },
-                                ) { change, dx ->
-                                    change.consume()
-                                    acc += dx
-                                    // finger right = the picture moves right = earlier frames come into view
-                                    state.slip(orig, layer.id, -(acc / pxNow).toLong())
-                                    // show the frame under the playhead (or the first frame) as it slides
-                                    state.find(layer.id)?.let { l ->
-                                        val at = if (l.activeAt(engine.playhead)) engine.playhead - l.startMs else 0L
-                                        engine.scrubTo(l, l.sourceInMs + at)
-                                    }
-                                }
-                            } else Modifier.pointerInput(layer.id) {
-                                var origStart = 0L
-                                var group = emptyMap<Long, Long>()
-                                var acc = 0f
-                                var playheadAt = 0L
-                                detectHorizontalDragGestures(
-                                    onDragStart = {
-                                        // Dragging a selected layer moves every selected layer together.
-                                        if (!state.isSelected(layer.id)) state.selectedId = layer.id
-                                        // ...and a clip's attached audio moves with it (dragging the audio alone moves just the audio)
-                                        group = state.withLinked(state.selection).mapNotNull { id -> state.find(id)?.let { id to it.startMs } }.toMap()
-                                        origStart = state.find(layer.id)?.startMs ?: 0L
-                                        playheadAt = engine.playhead
-                                        acc = 0f
-                                    },
-                                ) { change, dx ->
-                                    change.consume()
-                                    acc += dx
-                                    val l = state.find(layer.id) ?: return@detectHorizontalDragGestures
-                                    val raw = (origStart + acc / pxNow).toLong()
-                                    val s = snapDelta(listOf(raw, raw + l.durationMs), group.keys, playheadAt)
-                                    tick(s != 0L)
-                                    state.moveGroup(group, snapToFrame(max(0L, raw + s), state.fps) - origStart)
-                                }
-                            },
-                            leftHandle = if (trimMode) Modifier.pointerInput(layer.id, "rippleHead") {
-                                var orig = emptyList<Layer>()
-                                var acc = 0f
-                                detectHorizontalDragGestures(
-                                    onDragStart = { orig = state.layers.toList(); acc = 0f; engine.pause(); engine.beginScrub(layer.id) },
-                                    onDragEnd = { engine.endScrub() },
-                                    onDragCancel = { engine.endScrub() },
-                                ) { change, dx ->
-                                    change.consume()
-                                    acc += dx
-                                    state.rippleTrim(orig, layer.id, head = true, requestedMs = (acc / pxNow).toLong())
-                                    state.find(layer.id)?.let { l -> engine.scrubTo(l, l.sourceInMs) } // new first frame
-                                }
-                            } else Modifier.pointerInput(layer.id) {
-                                var orig: Layer? = null
-                                var acc = 0f
-                                var playheadAt = 0L
-                                detectHorizontalDragGestures(
-                                    onDragStart = {
-                                        orig = state.find(layer.id); acc = 0f; playheadAt = engine.playhead
-                                        if (orig?.kind == LayerKind.VIDEO) { engine.pause(); engine.beginScrub(layer.id) }
-                                    },
-                                    onDragEnd = { engine.endScrub() },
-                                    onDragCancel = { engine.endScrub() },
-                                ) { change, dx ->
-                                    change.consume()
-                                    acc += dx
-                                    val o = orig ?: return@detectHorizontalDragGestures
-                                    val raw = (o.startMs + acc / pxNow).toLong()
-                                    val s = snapDelta(listOf(raw), setOf(o.id), playheadAt)
-                                    tick(s != 0L)
-                                    var delta = snapToFrame(raw + s, state.fps) - o.startMs
-                                    delta = delta.coerceAtMost(o.durationMs - MIN_LEN_MS)
-                                    delta = delta.coerceAtLeast(-o.startMs)
-                                    if (o.uri != null) delta = delta.coerceAtLeast(-o.sourceInMs)
-                                    // keyframes are stored relative to the layer start, so shift them
-                                    // back by the same amount to keep them where they were in time
-                                    state.update(o.id) {
-                                        o.copy(
-                                            startMs = o.startMs + delta,
-                                            durationMs = o.durationMs - delta,
-                                            sourceInMs = if (o.uri != null) o.sourceInMs + delta else 0, // video AND audio: both play from a file
-                                            text = it.text,
-                                        ).shiftKeys(-delta)
-                                    }
-                                    if (o.kind == LayerKind.VIDEO) state.find(o.id)?.let { l -> engine.scrubTo(l, l.sourceInMs) } // new first frame
-                                }
-                            },
-                            rightHandle = if (trimMode) Modifier.pointerInput(layer.id, "rippleTail") {
-                                var orig = emptyList<Layer>()
-                                var acc = 0f
-                                var playheadAt = 0L
-                                detectHorizontalDragGestures(
-                                    onDragStart = {
-                                        orig = state.layers.toList(); acc = 0f; playheadAt = engine.playhead
-                                        engine.pause(); engine.beginScrub(layer.id)
-                                    },
-                                    onDragEnd = { engine.endScrub() },
-                                    onDragCancel = { engine.endScrub() },
-                                ) { change, dx ->
-                                    change.consume()
-                                    acc += dx
-                                    val o = orig.firstOrNull { it.id == layer.id } ?: return@detectHorizontalDragGestures
-                                    // snap the new end to things that stay put (not this clip, its
-                                    // audio, or the layers that ripple along after it)
-                                    val still = orig.filter { it.id != o.id && it.parentId != o.id && it.startMs < o.endMs }
-                                    val raw = (o.endMs + acc / pxNow).toLong()
-                                    val s = snapDelta(listOf(raw), emptySet(), playheadAt, still)
-                                    tick(s != 0L)
-                                    state.rippleTrim(orig, layer.id, head = false, requestedMs = raw + s - o.endMs)
-                                    state.find(layer.id)?.let { l -> engine.scrubTo(l, l.sourceInMs + l.durationMs - frameToMs(1, state.fps)) } // new last frame
-                                }
-                            } else Modifier.pointerInput(layer.id) {
-                                var orig: Layer? = null
-                                var acc = 0f
-                                var playheadAt = 0L
-                                detectHorizontalDragGestures(
-                                    onDragStart = {
-                                        orig = state.find(layer.id); acc = 0f; playheadAt = engine.playhead
-                                        if (orig?.kind == LayerKind.VIDEO) { engine.pause(); engine.beginScrub(layer.id) }
-                                    },
-                                    onDragEnd = { engine.endScrub() },
-                                    onDragCancel = { engine.endScrub() },
-                                ) { change, dx ->
-                                    change.consume()
-                                    acc += dx
-                                    val o = orig ?: return@detectHorizontalDragGestures
-                                    val raw = (o.endMs + acc / pxNow).toLong()
-                                    val s = snapDelta(listOf(raw), setOf(o.id), playheadAt)
-                                    tick(s != 0L)
-                                    var dur = (snapToFrame(raw + s, state.fps) - o.startMs).coerceAtLeast(MIN_LEN_MS)
-                                    if (o.uri != null) dur = dur.coerceAtMost(o.sourceDurationMs - o.sourceInMs)
-                                    state.update(o.id) { it.copy(durationMs = dur) }
-                                    if (o.kind == LayerKind.VIDEO) state.find(o.id)?.let { l ->
-                                        engine.scrubTo(l, l.sourceInMs + l.durationMs - frameToMs(1, state.fps)) // new last frame
+                                        val before = state.lanes.toList()
+                                        state.moveLane(ln.id, -1)
+                                        if (state.lanes.toList() != before) dragRowOffset += rowHNow
                                     }
                                 }
                             },
                         )
+                    }
+                }
+
+                // The clips, all in one flat list (not inside their rows) so a clip keeps its
+                // gesture going while it's dragged from one track to another.
+                Box(Modifier.fillMaxSize().padding(start = LabelW).clipToBounds()) {
+                    // (in a fixed order: if a clip changed place in this list mid-drag, as
+                    // happens when it hops track, its drag would be dropped)
+                    for (layer in state.layers.sortedBy { it.id }) {
+                        val laneId = state.laneOf(layer)
+                        val sound = layer.parentId != null
+                        val yOf = rowY[laneId to sound] ?: continue // e.g. sound row closed
+                        key(layer.id) {
+                            val (barDrag, leftHandle, rightHandle) = gesturesFor(layer)
+                            Box(
+                                Modifier
+                                    .offset { IntOffset(0, (yOf() - scrollY).roundToInt()) }
+                                    .height(rowH)
+                                    .fillMaxWidth()
+                            ) {
+                                ClipBar(
+                                    layer = layer,
+                                    selected = state.isSelected(layer.id),
+                                    trimMode = trimMode,
+                                    px = px,
+                                    scrollX = scrollX,
+                                    trackWidth = trackW,
+                                    onSelect = { tapLayer(layer.id) },
+                                    onLongPress = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        state.enterSelectMode(layer.id)
+                                    },
+                                    barDrag = barDrag, leftHandle = leftHandle, rightHandle = rightHandle,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -524,23 +575,92 @@ fun Timeline(
     }
 }
 
+/** One timeline row: the label on the left, and the track with its clips. */
 @Composable
-private fun LayerRow(
-    layer: Layer,
+private fun LaneRow(
+    row: Row,
+    name: String,
     index: Int,
+    highlighted: Boolean,
+    visible: Boolean,
+    hasSound: Boolean,
+    linked: Boolean,
+    rowH: androidx.compose.ui.unit.Dp,
+    modifier: Modifier,
+    onLabelTap: () -> Unit,
+    onToggleVisible: () -> Unit,
+    onToggleLink: () -> Unit,
+    labelDrag: Modifier,
+) {
+    val color = if (row.sound || row.lane.audio) Palette.Audio else Palette.Video
+    Row(modifier.height(rowH).fillMaxWidth()) {
+        // ----- label -----
+        Row(
+            Modifier
+                .width(LabelW)
+                .fillMaxHeight()
+                .background(if (highlighted) Palette.SurfaceHi else Palette.Surface)
+                .pointerInput(row) { detectTapGestures(onTap = { onLabelTap() }) }
+                .then(labelDrag),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (row.sound) Spacer(Modifier.width(14.dp)) // indent under its track
+            Box(Modifier.width(3.dp).fillMaxHeight().padding(vertical = 10.dp).background(color.copy(alpha = if (highlighted) 1f else 0.5f)))
+            Box(
+                Modifier
+                    .size(minOf(36.dp, rowH))
+                    .pointerInput(row) { detectTapGestures { onToggleVisible() } },
+                contentAlignment = Alignment.Center,
+            ) {
+                GlyphIcon(
+                    if (visible) Glyph.EYE else Glyph.EYE_OFF,
+                    tint = if (visible) Palette.TextLo else Palette.Line, size = 16.dp,
+                )
+            }
+            Text(
+                name,
+                color = if (highlighted) Palette.TextHi else Palette.TextLo,
+                fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(end = 4.dp),
+            )
+            if (row.sound) {
+                // link: the sound moves, trims, splits and deletes with its clips
+                Box(
+                    Modifier
+                        .size(minOf(34.dp, rowH))
+                        .semantics { contentDescription = if (linked) "Unlink sound" else "Link sound" }
+                        .pointerInput(row) { detectTapGestures { onToggleLink() } },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    GlyphIcon(if (linked) Glyph.LINK else Glyph.UNLINK, tint = if (linked) Palette.Audio else Palette.TextLo, size = 17.dp)
+                }
+                Spacer(Modifier.width(4.dp))
+            }
+            if (hasSound) { // chevron: tap the label to show/hide the track's sound
+                Text(if (row.lane.audioOpen) "▾" else "▸", color = Palette.Audio, fontSize = 12.sp, modifier = Modifier.padding(end = 8.dp))
+            }
+        }
+        // ----- track -----
+        Box(
+            Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .background(if (index % 2 == 0) Palette.Bg else Palette.RowAlt)
+        )
+    }
+}
+
+/** One clip on a track. */
+@Composable
+private fun ClipBar(
+    layer: Layer,
     selected: Boolean,
+    trimMode: Boolean,
     px: Float,
     scrollX: Float,
-    modifier: Modifier,
-    trimMode: Boolean,
-    onSelect: () -> Unit,
-    onLabelTap: () -> Unit,
-    hasAudio: Boolean,
     trackWidth: Float,
-    rowH: androidx.compose.ui.unit.Dp,
+    onSelect: () -> Unit,
     onLongPress: () -> Unit,
-    onToggleVisible: () -> Unit,
-    labelDrag: Modifier,
     barDrag: Modifier,
     leftHandle: Modifier,
     rightHandle: Modifier,
@@ -552,112 +672,69 @@ private fun LayerRow(
         LayerKind.AUDIO -> Palette.Audio
         LayerKind.ADJUST -> Palette.Adjust
     }
-    Row(modifier.height(rowH).fillMaxWidth()) {
-        // ----- label -----
-        Row(
-            Modifier
-                .width(LabelW)
-                .fillMaxHeight()
-                .background(if (selected) Palette.SurfaceHi else Palette.Surface)
-                .pointerInput(layer.id) { detectTapGestures(onTap = { onLabelTap() }, onLongPress = { onLongPress() }) }
-                .then(labelDrag),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (layer.isAttachedAudio) Spacer(Modifier.width(14.dp)) // indent under its clip
-            Box(Modifier.width(3.dp).fillMaxHeight().padding(vertical = 10.dp).background(color.copy(alpha = if (selected) 1f else 0.5f)))
-            Box(
-                Modifier
-                    .size(minOf(36.dp, rowH))
-                    .pointerInput(layer.id) { detectTapGestures { onToggleVisible() } },
-                contentAlignment = Alignment.Center,
-            ) {
-                GlyphIcon(
-                    if (layer.visible) Glyph.EYE else Glyph.EYE_OFF,
-                    tint = if (layer.visible) Palette.TextLo else Palette.Line, size = 16.dp,
-                )
-            }
-            Text(
-                if (layer.isAttachedAudio) "Audio" else layer.name,
-                color = if (selected) Palette.TextHi else Palette.TextLo,
-                fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(end = 4.dp),
-            )
-            if (hasAudio) { // chevron: tap the name to show/hide the clip's sound
-                Text(if (layer.audioOpen) "▾" else "▸", color = Palette.Audio, fontSize = 12.sp, modifier = Modifier.padding(end = 8.dp))
-            }
+    val x = layer.startMs * px - scrollX
+    // Only lay out the part of the bar near the screen. A bar wider than the track
+    // used to get squashed to the track's width (so long clips looked short and the
+    // end handle sat in the wrong place); very long bars could also exceed the
+    // maximum size a layout allows.
+    val pad = with(density) { 48.dp.toPx() }
+    val fullW = layer.durationMs * px
+    if (x + fullW < -pad || x > trackWidth + pad) return // off screen: nothing to draw
+    val left = max(x, -pad)
+    val right = kotlin.math.min(x + fullW, trackWidth + pad).coerceAtLeast(left + 1f)
+    val shift = left - x // how much of the bar's start is cut off
+    val showLeftEnd = shift <= 0.5f
+    val showRightEnd = x + fullW <= right + 0.5f
+    val w = with(density) { (right - left).toDp() }
+    val shape = RoundedCornerShape(
+        topStart = if (showLeftEnd) 7.dp else 0.dp, bottomStart = if (showLeftEnd) 7.dp else 0.dp,
+        topEnd = if (showRightEnd) 7.dp else 0.dp, bottomEnd = if (showRightEnd) 7.dp else 0.dp,
+    )
+    Box(
+        Modifier
+            .offset { IntOffset(left.roundToInt(), 0) }
+            .wrapContentWidth(Alignment.Start, unbounded = true)
+            .requiredWidth(w)
+            .fillMaxHeight()
+            .padding(vertical = 7.dp)
+            .clip(shape)
+            .background(color.copy(alpha = if (layer.visible) 0.88f else 0.25f))
+            .then(if (selected) Modifier.border(1.5.dp, Color.White, shape) else Modifier)
+            .pointerInput(layer.id) { detectTapGestures(onTap = { onSelect() }, onLongPress = { onLongPress() }) }
+            .then(barDrag),
+    ) {
+        if (layer.kind == LayerKind.AUDIO && layer.uri != null) {
+            Waveform(layer, px, shift = shift, visibleFrom = -left, visibleTo = trackWidth - left)
         }
-        // ----- track -----
-        Box(
-            Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .background(if (index % 2 == 0) Palette.Bg else Palette.RowAlt)
-                .clipToBounds()
-        ) {
-            val x = layer.startMs * px - scrollX
-            // Only lay out the part of the bar near the screen. A bar wider than the track
-            // used to get squashed to the track's width (so long clips looked short and the
-            // end handle sat in the wrong place); very long bars could also exceed the
-            // maximum size a layout allows.
-            val pad = with(density) { 48.dp.toPx() }
-            val fullW = layer.durationMs * px
-            val left = max(x, -pad)
-            val right = kotlin.math.min(x + fullW, trackWidth + pad).coerceAtLeast(left + 1f)
-            val shift = left - x // how much of the bar's start is cut off
-            val showLeftEnd = shift <= 0.5f
-            val showRightEnd = x + fullW <= right + 0.5f
-            val w = with(density) { (right - left).toDp() }
-            val shape = RoundedCornerShape(
-                topStart = if (showLeftEnd) 7.dp else 0.dp, bottomStart = if (showLeftEnd) 7.dp else 0.dp,
-                topEnd = if (showRightEnd) 7.dp else 0.dp, bottomEnd = if (showRightEnd) 7.dp else 0.dp,
-            )
-            Box(
-                Modifier
-                    .offset { IntOffset(left.roundToInt(), 0) }
-                    .wrapContentWidth(Alignment.Start, unbounded = true)
-                    .requiredWidth(w)
-                    .fillMaxHeight()
-                    .padding(vertical = 7.dp)
-                    .clip(shape)
-                    .background(color.copy(alpha = if (layer.visible) 0.88f else 0.25f))
-                    .then(if (selected) Modifier.border(1.5.dp, Color.White, shape) else Modifier)
-                    .pointerInput(layer.id) { detectTapGestures(onTap = { onSelect() }, onLongPress = { onLongPress() }) }
-                    .then(barDrag),
-            ) {
-                if (layer.kind == LayerKind.AUDIO && layer.uri != null) {
-                    Waveform(layer, px, shift = shift, visibleFrom = -left, visibleTo = trackWidth - left)
-                }
-                Text(
-                    if (layer.kind == LayerKind.TEXT) layer.text else layer.name,
-                    color = Color.White.copy(alpha = 0.92f), fontSize = 12.sp,
-                    maxLines = 1, overflow = TextOverflow.Clip,
-                    modifier = Modifier.align(Alignment.CenterStart)
-                        // keep the name on screen when the bar starts off to the left
-                        .offset { IntOffset((-left).coerceAtLeast(0f).roundToInt(), 0) }
-                        .padding(horizontal = if (selected) 18.dp else 8.dp),
-                )
-                // keyframe markers
-                val keys = layer.keyTimes()
-                if (keys.isNotEmpty()) {
-                    Canvas(Modifier.fillMaxSize()) {
-                        val d = 4.dp.toPx()
-                        val y = size.height - d - 2.dp.toPx()
-                        keys.forEach { k ->
-                            val kx = k * px - shift
-                            if (kx in 0f..size.width) {
-                                val path = androidx.compose.ui.graphics.Path().apply {
-                                    moveTo(kx, y - d); lineTo(kx + d, y); lineTo(kx, y + d); lineTo(kx - d, y); close()
-                                }
-                                drawPath(path, Color.White)
-                            }
+        Text(
+            if (layer.kind == LayerKind.TEXT) layer.text else layer.name,
+            color = Color.White.copy(alpha = 0.92f), fontSize = 12.sp,
+            maxLines = 1, overflow = TextOverflow.Clip,
+            modifier = Modifier.align(Alignment.CenterStart)
+                // keep the name on screen when the bar starts off to the left
+                .offset { IntOffset((-left).coerceAtLeast(0f).roundToInt(), 0) }
+                .padding(horizontal = if (selected) 18.dp else 8.dp),
+        )
+        // keyframe markers
+        val keys = layer.keyTimes()
+        if (keys.isNotEmpty()) {
+            Canvas(Modifier.fillMaxSize()) {
+                val d = 4.dp.toPx()
+                val y = size.height - d - 2.dp.toPx()
+                keys.forEach { k ->
+                    val kx = k * px - shift
+                    if (kx in 0f..size.width) {
+                        val path = androidx.compose.ui.graphics.Path().apply {
+                            moveTo(kx, y - d); lineTo(kx + d, y); lineTo(kx, y + d); lineTo(kx - d, y); close()
                         }
+                        drawPath(path, Color.White)
                     }
                 }
-                if (selected) {
-                    if (showLeftEnd) Handle(leftHandle.align(Alignment.CenterStart), trimMode)
-                    if (showRightEnd) Handle(rightHandle.align(Alignment.CenterEnd), trimMode)
-                }
             }
+        }
+        if (selected) {
+            if (showLeftEnd) Handle(leftHandle.align(Alignment.CenterStart), trimMode)
+            if (showRightEnd) Handle(rightHandle.align(Alignment.CenterEnd), trimMode)
         }
     }
 }

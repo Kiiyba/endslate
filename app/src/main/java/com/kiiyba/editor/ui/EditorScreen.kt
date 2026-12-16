@@ -252,6 +252,7 @@ fun EditorScreen(
     var previewFrac by remember { mutableFloatStateOf(layoutPrefs.getFloat("previewFraction", 0.33f)) }
     var railHidden by remember { mutableStateOf(layoutPrefs.getBoolean("railHidden", false)) }
     var addMenu by remember { mutableStateOf(false) }
+    var deleteMenu by remember { mutableStateOf(false) }
     // Full-screen preview (double-tap the preview). The timeline steps aside but keeps its
     // zoom and scroll for when you come back.
     var fullScreen by remember { mutableStateOf(false) }
@@ -338,6 +339,15 @@ fun EditorScreen(
                     Modifier.weight(1f).verticalScroll(rememberScrollState()),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    if (state.selectMode) {
+                        // Select mode: tools for picking many clips at once.
+                        // "Before/after" count from the last clip picked (or the playhead).
+                        val from = state.selected?.startMs ?: engine.playhead
+                        RailButton(Glyph.SELECT_AFTER, label = "Select all after") { state.selectFrom(from, after = true) }
+                        RailButton(Glyph.SELECT_BEFORE, label = "Select all before") { state.selectFrom(from, after = false) }
+                        RailButton(Glyph.SELECT_ALL, label = "Select all") { state.selectAll() }
+                        RailButton(Glyph.DESELECT, label = "Deselect") { state.clearSelection() }
+                    } else {
                     // Media pool: import video/audio, view, set in/out, insert/overwrite.
                     RailButton(Glyph.MEDIA, active = panel == Panel.POOL) { engine.pause(); openPanel(Panel.POOL) }
                     // New layer: a menu, so solids/adjustment layers can join text later.
@@ -371,6 +381,7 @@ fun EditorScreen(
                             )
                         }
                     }
+                    }
                     RailDivider()
                     // These act on every selected layer (one, or many in select mode).
                     val anySelected = state.selection.isNotEmpty()
@@ -381,9 +392,31 @@ fun EditorScreen(
                         }
                     }
                     RailButton(Glyph.DUPLICATE, enabled = anySelected) { panel = null; state.duplicateSelected() }
-                    RailButton(Glyph.TRASH, enabled = anySelected) { panel = null; state.deleteSelected() }
-                    RailDivider()
-                    RailButton(Glyph.TRIM, active = trimMode) { trimMode = !trimMode }
+                    // Delete: a small tray — ripple (close the gap) or leave the gap
+                    Box {
+                        RailButton(Glyph.TRASH, enabled = anySelected, active = deleteMenu, label = "Delete") { deleteMenu = true }
+                        DropdownMenu(
+                            expanded = deleteMenu,
+                            onDismissRequest = { deleteMenu = false },
+                            containerColor = Palette.SurfaceHi,
+                            offset = androidx.compose.ui.unit.DpOffset(4.dp, 0.dp),
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Ripple delete", color = Palette.TextHi, fontSize = 14.sp) },
+                                leadingIcon = { GlyphIcon(Glyph.RIPPLE_DELETE, tint = Palette.TextHi, size = 18.dp) },
+                                onClick = { deleteMenu = false; panel = null; engine.pause(); state.deleteSelected(ripple = true) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Delete", color = Palette.TextHi, fontSize = 14.sp) },
+                                leadingIcon = { GlyphIcon(Glyph.TRASH, tint = Palette.TextHi, size = 18.dp) },
+                                onClick = { deleteMenu = false; panel = null; engine.pause(); state.deleteSelected() },
+                            )
+                        }
+                    }
+                    if (!state.selectMode) {
+                        RailDivider()
+                        RailButton(Glyph.TRIM, active = trimMode) { trimMode = !trimMode }
+                    }
                 }
                 // pinned at the bottom
                 RailDivider()
@@ -584,6 +617,7 @@ private fun RailButton(
     enabled: Boolean = true,
     active: Boolean = false,
     accent: Boolean = false,
+    label: String? = null, // read out by TalkBack (and used by tests)
     onClick: () -> Unit,
 ) {
     val bg = when {
@@ -596,7 +630,8 @@ private fun RailButton(
             .size(34.dp)
             .clip(CircleShape)
             .background(bg)
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick)
+            .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         GlyphIcon(

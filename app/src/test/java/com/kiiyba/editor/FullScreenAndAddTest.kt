@@ -82,7 +82,7 @@ class FullScreenAndAddTest {
         assertTrue(state.find(clip.id)!!.track(Prop.SCALE).animated)
         // open the layer panel by double-tapping the clip
         rule.onRoot().performTouchInput {
-            val p = Offset((46 + 116 + 30) * density, (30 + 46 * state.rows().indexOfFirst { it.id == clip.id } + 23) * density)
+            val p = Offset((46 + 116 + 30) * density, (30 + 46 * state.rowOf(clip.id) + 23) * density)
             doubleClick(p)
         }
         settle()
