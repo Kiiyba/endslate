@@ -138,7 +138,9 @@ class PreviewEngine(context: Context) {
                 loadedFromCold = true
                 loaded[k] = key
                 slotReady[k] = false // video: hidden until it has drawn this clip
-            } else if (forceSeek && abs(p.currentPosition - offsetMs) > 60) {
+            } else if (forceSeek && abs(p.currentPosition - offsetMs) >= minSeekMs()) {
+                // (This used to skip anything under 60 ms as "close enough" — which is more
+                // than a frame, so stepping one frame often didn't change the picture.)
                 p.seekTo(offsetMs)
             }
             slotLayerId[k] = l.id
@@ -198,6 +200,9 @@ class PreviewEngine(context: Context) {
     /** Project frame rate; the playhead always sits on a frame of this rate. */
     var fps: Float = 30f
         set(value) { field = value; playhead = snapToFrame(clock.toLong(), value) }
+
+    /** A seek smaller than this changes nothing on screen: well under one frame. */
+    private fun minSeekMs(): Long = (400.0 / fps).toLong().coerceAtLeast(1)
 
     private var clock = 0.0
         set(value) { field = value; playhead = snapToFrame(value.toLong(), fps) }

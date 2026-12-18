@@ -72,7 +72,25 @@ class EngineTest {
         assertEquals(at, e.playhead)
         e.release()
     }
+
+    /** Stepping one frame must actually move the picture (60 fps: 17 ms steps). */
+    @Test
+    fun oneFrameStepsReachThePlayer() {
+        val e = PreviewEngine(androidx.test.core.app.ApplicationProvider.getApplicationContext())
+        e.fps = 60f
+        val clip = Layer(1, LayerKind.VIDEO, "clip", 0, 5_000, uri = android.net.Uri.parse("file:///nope/a.mp4"))
+        e.setLayers(listOf(clip))
+        e.seek(1_000)
+        val k = (0 until PreviewEngine.MAX_PLAYERS).first { e.slotLayerId[it] == clip.id }
+        e.players[k].seekTo(1_000) // as a real, loaded clip would be: sitting exactly on the frame
+        val before = e.players[k].currentPosition
+        assertTrue("set up: $before", before == 1_000L)
+        e.seek(com.kiiyba.editor.ui.stepFrame(e.playhead, 60f, +1))
+        val after = e.players[k].currentPosition
+        assertTrue("player moved $before → $after", after - before in 10..25)
+    }
 }
+
 
 class DriftTest {
     @org.junit.Test
