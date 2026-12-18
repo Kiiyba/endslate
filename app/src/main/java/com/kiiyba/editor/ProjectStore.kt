@@ -160,35 +160,56 @@ object ProjectStore {
                 })
             }
         })
-        put("layers", JSONArray().apply {
-            p.layers.forEach { l ->
-                put(JSONObject().apply {
-                    put("id", l.id); put("kind", l.kind.name); put("name", l.name)
-                    put("start", l.startMs); put("duration", l.durationMs); put("visible", l.visible)
-                    l.uri?.let { put("uri", it.toString()) }
-                    put("sourceIn", l.sourceInMs); put("sourceDuration", l.sourceDurationMs)
-                    put("text", l.text)
-                    l.parentId?.let { put("parent", it) }
-                    if (l.audioOpen) put("audioOpen", true)
-                    if (l.blend != Blend.NORMAL) put("blend", l.blend.name)
-                    if (l.lane != 0L) put("lane", l.lane)
-                    if (!l.linked) put("linked", false)
-                    if (l.group != 0L) put("group", l.group)
-                    if (l.markers.isNotEmpty()) put("markers", JSONArray(l.markers))
-                    put("tracks", JSONObject().apply {
-                        l.tracks.forEach { (prop, tr) ->
-                            put(prop.key, JSONObject().apply {
-                                put("base", tr.base.toDouble())
-                                put("keys", JSONArray().apply {
-                                    tr.keys.forEach { k -> put(JSONArray().put(k.t).put(k.v.toDouble()).put(k.ease.name)) }
-                                })
-                            })
-                        }
+        put("layers", JSONArray().apply { p.layers.forEach { put(layerJson(it)) } })
+    }
+
+    private fun layerJson(l: Layer): JSONObject = JSONObject().apply {
+        put("id", l.id); put("kind", l.kind.name); put("name", l.name)
+        put("start", l.startMs); put("duration", l.durationMs); put("visible", l.visible)
+        l.uri?.let { put("uri", it.toString()) }
+        put("sourceIn", l.sourceInMs); put("sourceDuration", l.sourceDurationMs)
+        put("text", l.text)
+        l.parentId?.let { put("parent", it) }
+        if (l.audioOpen) put("audioOpen", true)
+        if (l.blend != Blend.NORMAL) put("blend", l.blend.name)
+        if (l.lane != 0L) put("lane", l.lane)
+        if (!l.linked) put("linked", false)
+        if (l.group != 0L) put("group", l.group)
+        if (l.markers.isNotEmpty()) put("markers", JSONArray(l.markers))
+        put("tracks", JSONObject().apply {
+            l.tracks.forEach { (prop, tr) ->
+                put(prop.key, JSONObject().apply {
+                    put("base", tr.base.toDouble())
+                    put("keys", JSONArray().apply {
+                        tr.keys.forEach { k -> put(JSONArray().put(k.t).put(k.v.toDouble()).put(k.ease.name)) }
                     })
                 })
             }
         })
+        if (l.inner.isNotEmpty()) put("inner", JSONArray().apply { l.inner.forEach { put(layerJson(it)) } })
     }
+
+    private fun readLayer(l: JSONObject): Layer = Layer(
+        id = l.getLong("id"),
+        kind = LayerKind.valueOf(l.getString("kind")),
+        name = l.getString("name"),
+        startMs = l.getLong("start"),
+        durationMs = l.getLong("duration"),
+        visible = l.optBoolean("visible", true),
+        uri = l.optString("uri", "").takeIf { it.isNotEmpty() }?.let(Uri::parse),
+        sourceInMs = l.optLong("sourceIn", 0),
+        sourceDurationMs = l.optLong("sourceDuration", 0),
+        text = l.optString("text", ""),
+        tracks = readTracks(l),
+        parentId = if (l.has("parent")) l.getLong("parent") else null,
+        audioOpen = l.optBoolean("audioOpen", false),
+        blend = runCatching { Blend.valueOf(l.optString("blend", "NORMAL")) }.getOrDefault(Blend.NORMAL),
+        lane = l.optLong("lane", 0L),
+        linked = l.optBoolean("linked", true),
+        group = l.optLong("group", 0L),
+        markers = l.optJSONArray("markers")?.let { a -> (0 until a.length()).map { a.getLong(it) } } ?: emptyList(),
+        inner = l.optJSONArray("inner")?.let { a -> (0 until a.length()).map { readLayer(a.getJSONObject(it)) } } ?: emptyList(),
+    )
 
     private fun readTracks(l: JSONObject): Map<Prop, Track> {
         val out = mutableMapOf<Prop, Track>()
@@ -216,29 +237,7 @@ object ProjectStore {
 
     fun fromJson(o: JSONObject): Project {
         val arr = o.getJSONArray("layers")
-        val layers = (0 until arr.length()).map { i ->
-            val l = arr.getJSONObject(i)
-            Layer(
-                id = l.getLong("id"),
-                kind = LayerKind.valueOf(l.getString("kind")),
-                name = l.getString("name"),
-                startMs = l.getLong("start"),
-                durationMs = l.getLong("duration"),
-                visible = l.optBoolean("visible", true),
-                uri = l.optString("uri", "").takeIf { it.isNotEmpty() }?.let(Uri::parse),
-                sourceInMs = l.optLong("sourceIn", 0),
-                sourceDurationMs = l.optLong("sourceDuration", 0),
-                text = l.optString("text", ""),
-                tracks = readTracks(l),
-                parentId = if (l.has("parent")) l.getLong("parent") else null,
-                audioOpen = l.optBoolean("audioOpen", false),
-                blend = runCatching { Blend.valueOf(l.optString("blend", "NORMAL")) }.getOrDefault(Blend.NORMAL),
-                lane = l.optLong("lane", 0L),
-                linked = l.optBoolean("linked", true),
-                group = l.optLong("group", 0L),
-                markers = l.optJSONArray("markers")?.let { a -> (0 until a.length()).map { a.getLong(it) } } ?: emptyList(),
-            )
-        }
+        val layers = (0 until arr.length()).map { i -> readLayer(arr.getJSONObject(i)) }
         var nextId = o.optLong("nextId", (layers.maxOfOrNull { it.id } ?: 0) + 1)
         var allLayers = layers
         val media: List<MediaRef>

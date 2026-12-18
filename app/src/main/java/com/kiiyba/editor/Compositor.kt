@@ -127,7 +127,7 @@ private class StackProgram(
                         val grade = lerp(IDENTITY_COLOUR, gradeMatrix(l, lt), strength)
                         g.adjust(l.xform(lt, w.toFloat(), h.toFloat()), grade)
                     }
-                    LayerKind.AUDIO -> Unit
+                    LayerKind.AUDIO, LayerKind.COMPOUND -> Unit
                 }
             }
             g.present(target)

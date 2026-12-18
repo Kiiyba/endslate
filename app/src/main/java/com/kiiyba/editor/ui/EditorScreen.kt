@@ -201,12 +201,12 @@ fun EditorScreen(
     }
 
     // Hand the layers to the player shortly after edits settle (not on every drag frame).
-    val layersNow by remember { derivedStateOf { state.layers.toList() } }
+    val layersNow by remember { derivedStateOf { state.renderLayers() } } // compound clips opened up
     // Proxies: make 1080p copies of big clips (if switched on), and play them when ready.
     val readyProxies by remember { derivedStateOf { Proxies.states.filterValues { it.status == Proxies.Status.READY }.keys.toSet() } }
     LaunchedEffect(state.media.toList(), Proxies.autoProxies) {
         state.media.filter { it.kind == com.kiiyba.editor.MediaKind.VIDEO }.forEach { Proxies.ensure(context, it.uri) }
-        state.layers.filter { it.kind == LayerKind.VIDEO && it.uri != null }.forEach { Proxies.ensure(context, it.uri!!) }
+        state.renderLayers().filter { it.kind == LayerKind.VIDEO && it.uri != null }.forEach { Proxies.ensure(context, it.uri!!) }
     }
     LaunchedEffect(layersNow, readyProxies, Proxies.useProxies) {
         delay(120)
@@ -395,6 +395,11 @@ fun EditorScreen(
                     // group several clips so they're picked and moved as one (or undo that)
                     if (state.canGroup) RailButton(Glyph.GROUP, label = "Group") { state.groupSelected() }
                     else if (state.canUngroup) RailButton(Glyph.UNGROUP, label = "Ungroup") { state.ungroupSelected() }
+                    // fold the selected clips into one compound clip (or open one back up)
+                    if (state.canCompound) RailButton(Glyph.COMPOUND, label = "Consolidate") { panel = null; state.compoundSelected() }
+                    else if (state.selected?.kind == LayerKind.COMPOUND) {
+                        RailButton(Glyph.DECOMPOSE, label = "Decompose") { panel = null; state.selected?.let { state.decompose(it.id) } }
+                    }
                     // Delete: a small tray — ripple (close the gap) or leave the gap
                     Box {
                         RailButton(Glyph.TRASH, enabled = anySelected, active = deleteMenu, label = "Delete") { deleteMenu = true }
@@ -706,7 +711,21 @@ private fun LayerPanel(state: EditorState, engine: PreviewEngine, onClose: () ->
             row(Prop.TEXT_SIZE, 0.02f..0.3f)
         }
 
-        if (layer.kind == LayerKind.AUDIO) {
+        if (layer.kind == LayerKind.COMPOUND) {
+            val n = layer.inner.count { it.parentId == null }
+            Text(
+                "A compound clip: $n clips folded into one. Move, trim, split or delete it like any clip; " +
+                    "decompose it to get the clips back out.",
+                color = Palette.TextLo, fontSize = 12.sp,
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "Decompose",
+                color = Palette.Accent, fontSize = 14.sp,
+                modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(Palette.SurfaceHi)
+                    .clickable { state.decompose(layer.id) }.padding(horizontal = 14.dp, vertical = 8.dp),
+            )
+        } else if (layer.kind == LayerKind.AUDIO) {
             Label("Sound")
             Spacer(Modifier.height(4.dp))
             row(Prop.VOLUME, 0f..1f) // keyframe it for fades and ducking

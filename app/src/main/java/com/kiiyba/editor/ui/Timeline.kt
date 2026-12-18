@@ -672,6 +672,7 @@ private fun ClipBar(
         LayerKind.TEXT -> Palette.Text
         LayerKind.AUDIO -> Palette.Audio
         LayerKind.ADJUST -> Palette.Adjust
+        LayerKind.COMPOUND -> Palette.Compound
     }
     val x = layer.startMs * px - scrollX
     // Only lay out the part of the bar near the screen. A bar wider than the track

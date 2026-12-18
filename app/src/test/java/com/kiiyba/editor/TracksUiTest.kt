@@ -143,4 +143,56 @@ class TracksUiTest {
         rule.waitForIdle()
         assertEquals(top, state.lanes[2].id)
     }
+
+    /** Hold the right of the preview: fast-forward; let go: stop. Left: rewind. */
+    @Test
+    fun holdThePreviewToShuttle() {
+        val state = edit()
+        val engine = PreviewEngine(rule.activity)
+        rule.mainClock.autoAdvance = false
+        rule.setContent { EditorScreen(state, engine) }
+        settle()
+        engine.setLayers(state.renderLayers())
+        engine.seek(3_000)
+        rule.onRoot().performTouchInput { down(Offset(width * 0.93f, height * 0.45f)) }
+        rule.mainClock.advanceTimeBy(800); ShadowLooper.idleMainLooper()
+        assertTrue("fast-forwarding: ${engine.shuttle}", engine.shuttle > 0f)
+        rule.onRoot().performTouchInput { up() }
+        settle()
+        assertEquals(0f, engine.shuttle)
+        assertFalse(engine.playing)
+        rule.onRoot().performTouchInput { down(Offset(width * 0.78f, height * 0.45f)) }
+        rule.mainClock.advanceTimeBy(800); ShadowLooper.idleMainLooper()
+        assertTrue("rewinding: ${engine.shuttle}", engine.shuttle < 0f)
+        rule.onRoot().performTouchInput { up() }
+        settle()
+        assertEquals(0f, engine.shuttle)
+    }
+
+    @Test
+    @Config(qualifiers = "w1100dp-h640dp-land") // a taller screen: the whole rail fits without scrolling
+    fun railOffersGroupConsolidateAndMarker() {
+        val state = edit()
+        val engine = PreviewEngine(rule.activity)
+        rule.mainClock.autoAdvance = false
+        rule.setContent { EditorScreen(state, engine) }
+        settle()
+        state.clearSelection()
+        state.enterSelectMode(state.video("A").id); state.toggleSelect(state.video("B").id)
+        settle()
+        rule.onNodeWithContentDescription("Group").performClick()
+        settle()
+        assertTrue(state.video("A").group != 0L && state.video("A").group == state.video("B").group)
+        rule.onNodeWithContentDescription("Consolidate").performClick()
+        settle()
+        val c = state.layers.single { it.parentId == null }
+        assertEquals(LayerKind.COMPOUND, c.kind)
+        rule.onNodeWithContentDescription("Decompose").performClick()
+        settle()
+        assertTrue(state.layers.none { it.kind == LayerKind.COMPOUND })
+        state.clearSelection(); settle()
+        rule.onNodeWithContentDescription("Marker").performClick()
+        settle()
+        assertEquals(1, state.markers.size)
+    }
 }

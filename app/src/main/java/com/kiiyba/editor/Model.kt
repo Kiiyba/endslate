@@ -13,7 +13,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
-enum class LayerKind { VIDEO, TEXT, AUDIO, ADJUST }
+enum class LayerKind { VIDEO, TEXT, AUDIO, ADJUST, COMPOUND }
 
 /**
  * How a layer mixes with what's underneath it (like the blend modes in Resolve / AE).
@@ -66,7 +66,13 @@ data class Layer(
     val group: Long = 0,
     // markers on this clip, in clip time (ms from its start), like keyframes
     val markers: List<Long> = emptyList(),
+    // COMPOUND: the clips folded inside it, on its own little timeline starting at 0
+    // (top first). Its sourceIn/sourceDuration work like a video's, over that timeline.
+    val inner: List<Layer> = emptyList(),
 ) {
+    /** Plays from something with its own length (a file, or a compound's insides). */
+    val hasSource: Boolean get() = uri != null || kind == LayerKind.COMPOUND
+
     val endMs: Long get() = startMs + durationMs
     fun activeAt(t: Long) = visible && t >= startMs && t < endMs
     val isAttachedAudio: Boolean get() = kind == LayerKind.AUDIO && parentId != null
@@ -205,7 +211,13 @@ class EditorState(initial: Project = Project()) {
     }
 
     /** True if there are edits not yet recorded as an undo step. */
-    val hasPendingChanges: Boolean get() = history[index] != snapshot()
+    val hasPendingChanges: Boolean get() = !same(history[index], snapshot())
+
+    /**
+     * Same edit? (Ignores the id counter: undo keeps it where it is, so ids are never reused,
+     * and that alone mustn't count as a change — it used to make a second undo bounce back.)
+     */
+    private fun same(a: Project, b: Project) = a.copy(nextId = 0) == b.copy(nextId = 0)
 
     fun snapshot() = Project(layers.toList(), lanes.toList(), markers.toList(), canvasW, canvasH, hasCanvas, nextId, clipCount, textCount, fps, media.toList())
 
@@ -233,7 +245,7 @@ class EditorState(initial: Project = Project()) {
         lanes.removeAll { ln -> layers.none { it.parentId == null && it.lane == ln.id } } // empty tracks go
         normalize()
         val s = snapshot()
-        if (history[index] == s) return
+        if (same(history[index], s)) return
         while (history.lastIndex > index) history.removeAt(history.lastIndex) // drop redo branch
         history += s
         if (history.size > 100) history.removeAt(0)
@@ -709,10 +721,10 @@ class EditorState(initial: Project = Project()) {
         for (m in members) {
             if (head) {
                 d = d.coerceAtMost(m.durationMs - minLen).coerceAtLeast(-m.startMs)
-                if (m.uri != null) d = d.coerceAtLeast(-m.sourceInMs)
+                if (m.hasSource) d = d.coerceAtLeast(-m.sourceInMs)
             } else {
                 d = d.coerceAtLeast(minLen - m.durationMs)
-                if (m.uri != null) d = d.coerceAtMost(m.sourceDurationMs - m.sourceInMs - m.durationMs)
+                if (m.hasSource) d = d.coerceAtMost(m.sourceDurationMs - m.sourceInMs - m.durationMs)
             }
             if (m.parentId == null) for (o in orig) {
                 if (o.parentId != null || o.lane != m.lane || o.id in groupIds) continue
@@ -723,7 +735,7 @@ class EditorState(initial: Project = Project()) {
         for (m in members) update(m.id) {
             if (head) m.copy(
                 startMs = m.startMs + d, durationMs = m.durationMs - d,
-                sourceInMs = if (m.uri != null) m.sourceInMs + d else 0, text = it.text,
+                sourceInMs = if (m.hasSource) m.sourceInMs + d else 0, text = it.text,
             ).shiftKeys(-d)
             else it.copy(durationMs = m.durationMs + d)
         }
@@ -785,6 +797,66 @@ class EditorState(initial: Project = Project()) {
             primary = id
         }
     }
+
+    // ---------- compound clips ----------
+
+    /** True if the selection can be folded into one compound clip. */
+    val canCompound: Boolean get() = withLinked(selection).count { find(it)?.parentId == null } >= 2
+
+    /**
+     * Fold the selected clips (and their linked sound) into one compound clip: one clip on one
+     * track, which moves, trims, splits and deletes as a unit. Nothing is rendered — the clips
+     * are kept inside it, and [decompose] takes them out again.
+     */
+    fun compoundSelected(): Long? {
+        val ids = withLinked(selection)
+        val inside = layers.filter { it.id in ids } // keeps drawing order: top first
+        val tops = inside.filter { it.parentId == null }
+        if (tops.size < 2) return null
+        val t0 = tops.minOf { it.startMs }
+        val t1 = tops.maxOf { it.endMs }
+        val laneId = tops.first().lane // the highest track among them
+        layers.removeAll { it.id in ids }
+        val home = lane(laneId)?.takeIf { free(it.id, t0, t1) } ?: newLane(false, lanes.indexOfFirst { it.id == laneId }.coerceAtLeast(0))
+        val c = Layer(
+            id = nextId++, kind = LayerKind.COMPOUND,
+            name = "Compound ${layers.count { it.kind == LayerKind.COMPOUND } + 1}",
+            startMs = t0, durationMs = t1 - t0, sourceInMs = 0, sourceDurationMs = t1 - t0,
+            lane = home.id, visible = home.visible,
+            inner = inside.map { it.copy(startMs = it.startMs - t0, group = 0) },
+        )
+        layers.add(c)
+        selection.clear(); selection.add(c.id); primary = c.id; selectMode = false
+        commit()
+        return c.id
+    }
+
+    /** Take a compound clip's insides back out onto the timeline (as trimmed/moved now). */
+    fun decompose(id: Long) {
+        val c = find(id)?.takeIf { it.kind == LayerKind.COMPOUND } ?: return
+        val out = unfold(c) { nextId++ }
+        layers.removeAll { it.id == c.id }
+        // back onto their old tracks where there's room, else onto new tracks by the compound
+        val homeIndex = lanes.indexOfFirst { it.id == c.lane }.coerceAtLeast(0)
+        val byOldLane = out.filter { it.parentId == null }.groupBy { it.lane }
+        val laneFor = HashMap<Long, Long>()
+        for ((old, clips) in byOldLane) {
+            val audio = clips.first().kind == LayerKind.AUDIO
+            val existing = lane(old)?.takeIf { ln -> ln.audio == audio && clips.all { free(ln.id, it.startMs, it.endMs) } }
+            laneFor[old] = (existing ?: newLane(audio, if (audio) lanes.size else homeIndex)).id
+        }
+        layers.addAll(out.map { if (it.parentId == null) it.copy(lane = laneFor[it.lane] ?: it.lane) else it })
+        selection.clear(); out.filter { it.parentId == null }.forEach { selection.add(it.id) }
+        primary = selection.lastOrNull(); selectMode = selection.size > 1
+        commit()
+    }
+
+    /**
+     * The layers to show and export: compound clips replaced by what's inside them, placed and
+     * trimmed to the compound's window (compounds inside compounds too). Inside layers get
+     * stand-in ids (negative), so the real ones never clash.
+     */
+    fun renderLayers(): List<Layer> = flattenAll(layers)
 
     // ---------- markers ----------
 
@@ -905,7 +977,7 @@ class EditorState(initial: Project = Project()) {
     fun rippleTrim(orig: List<Layer>, id: Long, head: Boolean, requestedMs: Long): Long {
         val l = orig.firstOrNull { it.id == id } ?: return 0
         val kids = syncedChildren(orig, l)
-        val sourced = l.uri != null
+        val sourced = l.hasSource
         val minLen = frameToMs(3, fps)
         var d = snapToFrame(requestedMs, fps)
         if (!head) { // tail: d = how much longer
@@ -939,7 +1011,7 @@ class EditorState(initial: Project = Project()) {
      */
     fun slip(orig: List<Layer>, id: Long, deltaMs: Long) {
         val l = orig.firstOrNull { it.id == id } ?: return
-        if (l.uri == null) return
+        if (!l.hasSource) return
         val kids = syncedChildren(orig, l)
         var d = snapToFrame(deltaMs, fps)
         for (x in kids + l) d = d.coerceIn(-x.sourceInMs, x.sourceDurationMs - x.durationMs - x.sourceInMs)
@@ -1105,3 +1177,42 @@ fun displayName(context: Context, uri: Uri): String = runCatching {
         if (c.moveToFirst()) c.getString(0) else null
     }
 }.getOrNull()?.substringBeforeLast('.')?.take(40) ?: ""
+
+/** Replace compound clips with their insides, recursively (see EditorState.renderLayers). */
+internal fun flattenAll(list: List<Layer>): List<Layer> {
+    if (list.none { it.kind == LayerKind.COMPOUND }) return list
+    val out = ArrayList<Layer>()
+    for (l in list) {
+        if (l.kind != LayerKind.COMPOUND) { out += l; continue }
+        if (!l.visible) continue
+        out += flattenAll(unfold(l) { inner -> -(l.id * 1_000_003L + inner) })
+    }
+    return out
+}
+
+/**
+ * A compound's insides on the outer timeline: shifted to where the compound is, cut to its
+ * trimmed window (frames/keys/markers kept in step), with ids from [newId] (given the old id).
+ */
+internal fun unfold(c: Layer, newId: (Long) -> Long): List<Layer> {
+    val ids = HashMap<Long, Long>()
+    fun idOf(old: Long) = ids.getOrPut(old) { newId(old) }
+    val result = ArrayList<Layer>()
+    for (il in c.inner) {
+        val start = c.startMs + il.startMs - c.sourceInMs
+        val s = maxOf(start, c.startMs)
+        val e = minOf(start + il.durationMs, c.endMs)
+        if (e <= s) continue
+        val cut = s - start
+        result += il.copy(
+            id = idOf(il.id),
+            startMs = s, durationMs = e - s,
+            sourceInMs = if (il.hasSource) il.sourceInMs + cut else il.sourceInMs,
+            parentId = il.parentId?.let(::idOf),
+            visible = il.visible,
+        ).shiftKeys(-cut)
+    }
+    // drop sound whose clip fell outside the window
+    val kept = result.map { it.id }.toSet()
+    return result.filter { it.parentId == null || it.parentId in kept }
+}

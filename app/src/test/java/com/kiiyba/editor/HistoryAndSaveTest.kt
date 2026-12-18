@@ -139,4 +139,17 @@ class HistoryAndSaveTest {
         assertEquals(s.snapshot(), ProjectStore.load(ctx, list[0].id)!!.second)
         assertFalse(java.io.File(ctx.filesDir, "project.json").exists())
     }
+
+    /** Several undos in a row walk back through several steps (it used to bounce after one). */
+    @Test
+    fun undoWalksBackStepByStep() {
+        val s = EditorState()
+        s.addClip(ClipInfo(android.net.Uri.parse("file:///a.mp4"), 1080, 1920, 4000))
+        s.addText(500)
+        s.addText(1500)
+        assertEquals(3, s.layers.size)
+        s.undo(); assertEquals(2, s.layers.size)
+        s.undo(); assertEquals(1, s.layers.size)
+        s.redo(); s.redo(); assertEquals(3, s.layers.size)
+    }
 }

@@ -83,11 +83,12 @@ object Exporter {
         onProgress: (Int) -> Unit,
         onStage: (String) -> Unit = {},
     ): Uri {
-        val visible = layers.filter {
+        val visible = flattenAll(layers).filter { // compound clips → their insides
             it.visible && when (it.kind) {
                 LayerKind.VIDEO, LayerKind.AUDIO -> it.uri != null
                 LayerKind.TEXT -> it.text.isNotBlank()
                 LayerKind.ADJUST -> true
+                LayerKind.COMPOUND -> false
             }
         }
         require(visible.isNotEmpty()) { "Nothing to export" }

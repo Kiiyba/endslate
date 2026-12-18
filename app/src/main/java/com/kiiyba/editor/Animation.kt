@@ -33,7 +33,7 @@ fun Prop.appliesTo(kind: LayerKind): Boolean = when (this) {
     Prop.VOLUME -> kind == LayerKind.AUDIO
     Prop.TEXT_SIZE -> kind == LayerKind.TEXT
     Prop.EXPOSURE, Prop.CONTRAST, Prop.SATURATION, Prop.TEMPERATURE, Prop.TINT -> kind == LayerKind.ADJUST
-    else -> kind != LayerKind.AUDIO
+    else -> kind != LayerKind.AUDIO && kind != LayerKind.COMPOUND
 }
 
 /** How the value travels from this keyframe to the next. */

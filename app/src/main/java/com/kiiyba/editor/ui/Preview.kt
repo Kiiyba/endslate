@@ -101,7 +101,7 @@ fun PreviewPane(
                     // rotates the selected layer. Keyframed props get a key at the playhead.
                     .pointerInput(Unit) {
                         detectTransformGestures { _, pan, zoom, rotation ->
-                            val sel = state.selected?.takeIf { it.kind != LayerKind.AUDIO } ?: return@detectTransformGestures
+                            val sel = state.selected?.takeIf { it.kind != LayerKind.AUDIO && it.kind != LayerKind.COMPOUND } ?: return@detectTransformGestures
                             val t = engine.playhead
                             val lt = sel.local(t)
                             val w = size.width.toFloat(); val h = size.height.toFloat()
@@ -115,6 +115,9 @@ fun PreviewPane(
             ) {
                 val w = constraints.maxWidth.toFloat()
                 val h = constraints.maxHeight.toFloat()
+                // What's shown: the layers, with compound clips opened up into their insides.
+                val shown by remember { derivedStateOf { state.renderLayers() } }
+                fun findShown(id: Long) = shown.firstOrNull { it.id == id }
 
                 // PERFORMANCE: nothing in this block reads the playhead directly. Per-frame
                 // values are read inside graphicsLayer/offset lambdas, which re-run in the
@@ -122,8 +125,8 @@ fun PreviewPane(
                 // Every layer is stacked in row order: the top row is drawn last (in front).
                 // zIndex = how far up the stack a layer sits.
                 fun zOf(id: Long?): Float {
-                    val row = state.layers.indexOfFirst { it.id == id }
-                    return if (row < 0) 0f else (state.layers.size - row).toFloat()
+                    val row = shown.indexOfFirst { it.id == id }
+                    return if (row < 0) 0f else (shown.size - row).toFloat()
                 }
 
                 /**
@@ -132,7 +135,7 @@ fun PreviewPane(
                  */
                 fun androidx.compose.ui.graphics.GraphicsLayerScope.place(video: Layer, t: Long, look: LayerLook, minAlpha: Float) {
                     val vt = video.local(t)
-                    val adj = adjustmentsAbove(state.layers, video.id, t, w, h)
+                    val adj = adjustmentsAbove(shown, video.id, t, w, h)
                     val m = video.xform(vt, w, h).then(adj.move)
                     translationX = m.tx; translationY = m.ty
                     scaleX = m.s; scaleY = m.s
@@ -156,7 +159,7 @@ fun PreviewPane(
                             .zIndex(zOf(engine.slotLayerId[slot]))
                             .graphicsLayer {
                                 val shown = engine.slotActive[slot] && engine.slotReady[slot]
-                                val video = engine.slotLayerId[slot]?.let { state.find(it) }
+                                val video = engine.slotLayerId[slot]?.let { findShown(it) }
                                 if (!shown || video == null) { alpha = 0f; return@graphicsLayer }
                                 // being slipped/trimmed: the scrub picture stands in for it
                                 if (engine.scrubLayerId == video.id && engine.scrubReady) { alpha = 0f; return@graphicsLayer }
@@ -176,7 +179,7 @@ fun PreviewPane(
                         .fillMaxSize()
                         .zIndex(zOf(engine.scrubLayerId))
                         .graphicsLayer {
-                            val video = engine.scrubLayerId?.let { state.find(it) }
+                            val video = engine.scrubLayerId?.let { findShown(it) }
                             if (video == null || !engine.scrubReady) { alpha = 0f; return@graphicsLayer }
                             place(video, engine.playhead, scrubLook, minAlpha = 0.35f) // always visible enough to aim
                         },
@@ -204,13 +207,13 @@ fun PreviewPane(
                 // Only rebuilt when a text layer appears/disappears, not every frame.
                 val activeTexts by remember {
                     derivedStateOf {
-                        state.layers.filter { it.kind == LayerKind.TEXT && it.activeAt(engine.playhead) }.asReversed()
+                        shown.filter { it.kind == LayerKind.TEXT && it.activeAt(engine.playhead) }.asReversed()
                     }
                 }
                 activeTexts.forEach { layer ->
                     key(layer.id) {
-                        PreviewText(layer, { engine.playhead }, { state.layers }, w, h, state.selectedId == layer.id, Modifier.zIndex(zOf(layer.id))) {
-                            state.selectedId = layer.id
+                        PreviewText(layer, { engine.playhead }, { shown }, w, h, state.selectedId == layer.id, Modifier.zIndex(zOf(layer.id))) {
+                            if (layer.id > 0) state.selectedId = layer.id // (not text inside a compound clip)
                         }
                     }
                 }
