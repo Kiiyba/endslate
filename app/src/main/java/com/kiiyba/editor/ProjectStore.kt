@@ -152,6 +152,7 @@ object ProjectStore {
                 })
             }
         })
+        put("markers", JSONArray(p.markers))
         put("lanes", JSONArray().apply {
             p.lanes.forEach { ln ->
                 put(JSONObject().apply {
@@ -172,6 +173,8 @@ object ProjectStore {
                     if (l.blend != Blend.NORMAL) put("blend", l.blend.name)
                     if (l.lane != 0L) put("lane", l.lane)
                     if (!l.linked) put("linked", false)
+                    if (l.group != 0L) put("group", l.group)
+                    if (l.markers.isNotEmpty()) put("markers", JSONArray(l.markers))
                     put("tracks", JSONObject().apply {
                         l.tracks.forEach { (prop, tr) ->
                             put(prop.key, JSONObject().apply {
@@ -232,6 +235,8 @@ object ProjectStore {
                 blend = runCatching { Blend.valueOf(l.optString("blend", "NORMAL")) }.getOrDefault(Blend.NORMAL),
                 lane = l.optLong("lane", 0L),
                 linked = l.optBoolean("linked", true),
+                group = l.optLong("group", 0L),
+                markers = l.optJSONArray("markers")?.let { a -> (0 until a.length()).map { a.getLong(it) } } ?: emptyList(),
             )
         }
         var nextId = o.optLong("nextId", (layers.maxOfOrNull { it.id } ?: 0) + 1)
@@ -270,6 +275,7 @@ object ProjectStore {
         return Project(
             layers = allLayers,
             lanes = lanes,
+            markers = o.optJSONArray("markers")?.let { a -> (0 until a.length()).map { a.getLong(it) } } ?: emptyList(),
             canvasW = o.optInt("canvasW", 1080),
             canvasH = o.optInt("canvasH", 1920),
             hasCanvas = o.optBoolean("hasCanvas", layers.isNotEmpty()),

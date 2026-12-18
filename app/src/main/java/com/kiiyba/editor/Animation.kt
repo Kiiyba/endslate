@@ -117,8 +117,11 @@ fun Layer.setEase(p: Prop, localMs: Long, ease: Ease): Layer {
 
 /** Move every keyframe by [dt] ms (used when trimming the start or splitting). */
 fun Layer.shiftKeys(dt: Long): Layer {
-    if (dt == 0L || tracks.values.none { it.animated }) return this
-    return copy(tracks = tracks.mapValues { (_, tr) -> tr.copy(keys = tr.keys.map { it.copy(t = it.t + dt) }) })
+    if (dt == 0L || (tracks.values.none { it.animated } && markers.isEmpty())) return this
+    return copy(
+        tracks = tracks.mapValues { (_, tr) -> tr.copy(keys = tr.keys.map { it.copy(t = it.t + dt) }) },
+        markers = markers.map { it + dt }, // clip markers stay on the same moment of the clip
+    )
 }
 
 /** All keyframe times on this layer (for the little diamonds on the timeline). */

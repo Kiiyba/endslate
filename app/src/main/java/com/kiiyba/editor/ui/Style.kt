@@ -30,9 +30,10 @@ object Palette {
     val Text = Color(0xFFD7A143)
     val Audio = Color(0xFF3FA98C)
     val Adjust = Color(0xFF9B83D6)
+    val Marker = Color(0xFFF2B33D)
 }
 
-enum class Glyph { PLAY, PAUSE, ADD_VIDEO, ADD_TEXT, SPLIT, LAYER, EXPORT, TRASH, DUPLICATE, EYE, EYE_OFF, CLOSE, UNDO, REDO, NEW, GRID, MORE, MEDIA, MUSIC, SETTINGS, TRIM, COPY, PASTE, PLUS, ADJUST, STEP_BACK, STEP_FWD, RESET, LINK, UNLINK, SELECT_AFTER, SELECT_BEFORE, SELECT_ALL, DESELECT, RIPPLE_DELETE }
+enum class Glyph { PLAY, PAUSE, ADD_VIDEO, ADD_TEXT, SPLIT, LAYER, EXPORT, TRASH, DUPLICATE, EYE, EYE_OFF, CLOSE, UNDO, REDO, NEW, GRID, MORE, MEDIA, MUSIC, SETTINGS, TRIM, COPY, PASTE, PLUS, ADJUST, STEP_BACK, STEP_FWD, RESET, LINK, UNLINK, SELECT_AFTER, SELECT_BEFORE, SELECT_ALL, DESELECT, RIPPLE_DELETE, GROUP, UNGROUP, MARKER, COMPOUND, DECOMPOSE }
 
 /**
  * Hand-drawn line icons on a 24×24 grid. Drawing our own keeps the look consistent
@@ -139,6 +140,21 @@ fun GlyphIcon(g: Glyph, tint: Color = Palette.TextHi, size: Dp = 22.dp, modifier
             Glyph.RIPPLE_DELETE -> { // bin with a "close the gap" arrow
                 rrect(7f, 7.5f, 10f, 12f, 2f); line(5f, 7.5f, 19f, 7.5f); line(10f, 5f, 14f, 5f)
                 path(3f to 16.5f, 1.5f to 18f, 3f to 19.5f)
+            }
+            Glyph.GROUP -> { // two boxes inside a bracket
+                rrect(3.5f, 4f, 17f, 16f, 3f); rrect(7f, 8f, 4.5f, 8f, 1f); rrect(12.5f, 8f, 4.5f, 8f, 1f)
+            }
+            Glyph.UNGROUP -> { rrect(3f, 8f, 7f, 8f, 1.5f); rrect(14f, 8f, 7f, 8f, 1.5f) }
+            Glyph.MARKER -> { // a flag-shaped marker
+                path(6f to 4f, 18f to 4f, 18f to 14f, 12f to 20f, 6f to 14f, close = true)
+            }
+            Glyph.COMPOUND -> { // stacked bars folding into one
+                rrect(4f, 4f, 16f, 4f, 1.5f); rrect(4f, 10f, 16f, 4f, 1.5f); rrect(4f, 16f, 16f, 4f, 1.5f)
+                line(2f, 6f, 2f, 18f)
+            }
+            Glyph.DECOMPOSE -> { // one bar opening into three
+                rrect(3f, 10f, 6f, 4f, 1.5f); line(10f, 12f, 13f, 12f)
+                rrect(14f, 4f, 7f, 4f, 1.5f); rrect(14f, 10f, 7f, 4f, 1.5f); rrect(14f, 16f, 7f, 4f, 1.5f)
             }
             Glyph.RESET -> { // ↺ an open circle with an arrowhead
                 drawArc(tint, -60f, 300f, false, topLeft = Offset(5f * u, 5f * u), size = Size(14f * u, 14f * u), style = stroke)

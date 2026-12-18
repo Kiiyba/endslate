@@ -88,8 +88,15 @@ fun PreviewPane(
                     .aspectRatio(state.canvasW.toFloat() / state.canvasH)
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color.Black)
-                    // tap: play/pause · double-tap: full screen and back
-                    .pointerInput(Unit) { detectTapGestures(onDoubleTap = { onToggleFullScreen() }) { engine.toggle() } }
+                    // tap: play/pause · double-tap: full screen and back ·
+                    // hold the left half to rewind, the right half to fast-forward (let go = pause)
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onDoubleTap = { onToggleFullScreen() },
+                            onLongPress = { at -> engine.startShuttle(forward = at.x > size.width / 2f) },
+                            onPress = { tryAwaitRelease(); engine.stopShuttle() },
+                        ) { engine.toggle() }
+                    }
                     // Drag / pinch / twist with one or two fingers: moves, scales and
                     // rotates the selected layer. Keyframed props get a key at the playhead.
                     .pointerInput(Unit) {
@@ -174,6 +181,21 @@ fun PreviewPane(
                             place(video, engine.playhead, scrubLook, minAlpha = 0.35f) // always visible enough to aim
                         },
                 )
+
+                // shuttle speed, while holding
+                if (engine.shuttle != 0f) {
+                    Text(
+                        (if (engine.shuttle < 0) "◀◀ " else "") + "${kotlin.math.abs(engine.shuttle).toInt()}×" + (if (engine.shuttle > 0) " ▶▶" else ""),
+                        color = Color.White, fontSize = 14.sp,
+                        modifier = Modifier
+                            .align(if (engine.shuttle < 0) Alignment.CenterStart else Alignment.CenterEnd)
+                            .zIndex(10_000f)
+                            .padding(12.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.Black.copy(alpha = 0.55f))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
 
                 if (state.layers.isEmpty()) {
                     Text("No clips yet", color = Palette.TextLo, fontSize = 12.sp, modifier = Modifier.align(Alignment.Center))

@@ -62,6 +62,10 @@ data class Layer(
     val lane: Long = 0,
     // AUDIO with a parent: moves, trims, splits and deletes together with its clip
     val linked: Boolean = true,
+    // clips grouped together (selected and moved as one); 0 = not grouped
+    val group: Long = 0,
+    // markers on this clip, in clip time (ms from its start), like keyframes
+    val markers: List<Long> = emptyList(),
 ) {
     val endMs: Long get() = startMs + durationMs
     fun activeAt(t: Long) = visible && t >= startMs && t < endMs
@@ -109,6 +113,7 @@ enum class EditMode { INSERT, OVERWRITE, ADD, APPEND }
 data class Project(
     val layers: List<Layer> = emptyList(),
     val lanes: List<Lane> = emptyList(),
+    val markers: List<Long> = emptyList(), // timeline markers
     val canvasW: Int = 1080,
     val canvasH: Int = 1920,
     val hasCanvas: Boolean = false,
@@ -132,6 +137,8 @@ class EditorState(initial: Project = Project()) {
     val media = mutableStateListOf<MediaRef>()
     /** Tracks, top row first: picture tracks, then audio tracks. */
     val lanes = mutableStateListOf<Lane>()
+    /** Timeline markers (ms), in order. */
+    val markers = mutableStateListOf<Long>()
 
     // ---------- selection ----------
     // Normal mode: tapping a layer selects just that one.
@@ -200,11 +207,12 @@ class EditorState(initial: Project = Project()) {
     /** True if there are edits not yet recorded as an undo step. */
     val hasPendingChanges: Boolean get() = history[index] != snapshot()
 
-    fun snapshot() = Project(layers.toList(), lanes.toList(), canvasW, canvasH, hasCanvas, nextId, clipCount, textCount, fps, media.toList())
+    fun snapshot() = Project(layers.toList(), lanes.toList(), markers.toList(), canvasW, canvasH, hasCanvas, nextId, clipCount, textCount, fps, media.toList())
 
     private fun restore(p: Project) {
         layers.clear(); layers.addAll(p.layers)
         lanes.clear(); lanes.addAll(p.lanes)
+        markers.clear(); markers.addAll(p.markers)
         media.clear(); media.addAll(p.media)
         canvasW = p.canvasW; canvasH = p.canvasH; hasCanvas = p.hasCanvas
         nextId = maxOf(nextId, p.nextId, (p.layers.maxOfOrNull { it.id } ?: 0) + 1, (p.lanes.maxOfOrNull { it.id } ?: 0) + 1)
@@ -293,6 +301,9 @@ class EditorState(initial: Project = Project()) {
      */
     fun withLinked(ids: Collection<Long>): Set<Long> {
         val out = ids.toMutableSet()
+        // whole groups come along
+        val groups = ids.mapNotNull { find(it)?.group?.takeIf { g -> g != 0L } }.toSet()
+        if (groups.isNotEmpty()) out += layers.filter { it.group in groups }.map { it.id }
         for (id in ids) find(id)?.let { l -> if (l.parentId != null && l.linked) out += l.parentId }
         out += layers.filter { it.parentId != null && it.linked && it.parentId in out }.map { it.id }
         return out
@@ -569,10 +580,17 @@ class EditorState(initial: Project = Project()) {
         val tops = ids.mapNotNull { find(it) }.filter { it.parentId == null }
         if (tops.isEmpty()) return
         val copies = mutableListOf<Long>()
+        // copies of a group form a new group of their own
+        val newGroups = tops.map { it.group }.filter { it != 0L }.distinct().associateWith { nextId++ }
         for ((laneId, clips) in tops.groupBy { it.lane }) {
             val src = lane(laneId) ?: continue
             val ln = newLane(src.audio, lanes.indexOf(src), src.visible)
-            clips.forEach { c -> duplicateOne(c.id, ln.id)?.let(copies::add) }
+            clips.forEach { c ->
+                duplicateOne(c.id, ln.id)?.let { id ->
+                    copies += id
+                    update(id) { it.copy(group = newGroups[c.group] ?: 0L) }
+                }
+            }
         }
         selection.clear(); selection.addAll(copies); primary = copies.last()
         commit()
@@ -716,6 +734,83 @@ class EditorState(initial: Project = Project()) {
         selection.clear(); selection.add(id); primary = id
         deleteSelected()
     }
+
+    // ---------- groups ----------
+
+    /** True if the selection is two or more clips that aren't already one group. */
+    val canGroup: Boolean get() {
+        val sel = selection.mapNotNull { find(it) }.filter { !(it.parentId != null && it.linked) }
+        return sel.size >= 2 && !(sel.all { it.group != 0L && it.group == sel[0].group })
+    }
+
+    /** True if the selection includes a group. */
+    val canUngroup: Boolean get() = selection.any { (find(it)?.group ?: 0L) != 0L }
+
+    /** Group the selected clips: from now on, picking one picks them all, and they move together. */
+    fun groupSelected() {
+        if (!canGroup) return
+        val g = nextId++
+        selection.mapNotNull { find(it) }.filter { !(it.parentId != null && it.linked) }
+            .forEach { c -> update(c.id) { it.copy(group = g) } }
+        commit()
+    }
+
+    fun ungroupSelected() {
+        val groups = selection.mapNotNull { find(it)?.group?.takeIf { g -> g != 0L } }.toSet()
+        layers.filter { it.group in groups }.forEach { c -> update(c.id) { it.copy(group = 0) } }
+        commit()
+    }
+
+    /** Pick a clip as a user would: a grouped clip brings its whole group. */
+    fun pick(id: Long) {
+        val g = find(id)?.group ?: 0L
+        if (g == 0L) { selectedId = id; return }
+        val members = layers.filter { it.group == g }.map { it.id }
+        if (!selectMode) selection.clear()
+        members.forEach { if (it !in selection) selection.add(it) }
+        primary = id
+    }
+
+    /** Select mode: tap toggles a clip — or its whole group. */
+    fun togglePick(id: Long) {
+        val g = find(id)?.group ?: 0L
+        if (g == 0L) { toggleSelect(id); return }
+        val members = layers.filter { it.group == g }.map { it.id }
+        if (id in selection) {
+            selection.removeAll(members.toSet())
+            if (primary in members) primary = selection.lastOrNull()
+            if (selection.isEmpty()) selectMode = false
+        } else {
+            members.forEach { if (it !in selection) selection.add(it) }
+            primary = id
+        }
+    }
+
+    // ---------- markers ----------
+
+    /**
+     * Add a marker at [t] — on the selected clip if one is selected and under the playhead,
+     * otherwise on the timeline. If there's already a marker there (within a frame), remove it.
+     */
+    fun toggleMarker(t: Long) {
+        val tol = frameToMs(1, fps) / 2 + 1
+        val clip = selected?.takeIf { it.activeAt(t) || it.endMs == t }
+        if (clip != null) {
+            val lt = t - clip.startMs
+            val hit = clip.markers.firstOrNull { kotlin.math.abs(it - lt) <= tol }
+            update(clip.id) { it.copy(markers = if (hit != null) it.markers - hit else (it.markers + lt).sorted()) }
+        } else {
+            val hit = markers.firstOrNull { kotlin.math.abs(it - t) <= tol }
+            if (hit != null) markers.remove(hit) else { markers.add(t); markers.sort() }
+        }
+        commit()
+    }
+
+    /** Every marker's place on the timeline: timeline markers and clip markers (inside their clips). */
+    fun markerTimes(except: Set<Long> = emptySet()): List<Long> =
+        markers + layers.filter { it.id !in except }.flatMap { l ->
+            l.markers.filter { it in 0..l.durationMs }.map { l.startMs + it }
+        }
 
     // ---------- selecting several at once ----------
 

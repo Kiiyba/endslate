@@ -392,6 +392,9 @@ fun EditorScreen(
                         }
                     }
                     RailButton(Glyph.DUPLICATE, enabled = anySelected) { panel = null; state.duplicateSelected() }
+                    // group several clips so they're picked and moved as one (or undo that)
+                    if (state.canGroup) RailButton(Glyph.GROUP, label = "Group") { state.groupSelected() }
+                    else if (state.canUngroup) RailButton(Glyph.UNGROUP, label = "Ungroup") { state.ungroupSelected() }
                     // Delete: a small tray — ripple (close the gap) or leave the gap
                     Box {
                         RailButton(Glyph.TRASH, enabled = anySelected, active = deleteMenu, label = "Delete") { deleteMenu = true }
@@ -417,6 +420,8 @@ fun EditorScreen(
                         RailDivider()
                         RailButton(Glyph.TRIM, active = trimMode) { trimMode = !trimMode }
                     }
+                    // marker at the playhead: on the selected clip, or on the timeline (tap again to remove)
+                    RailButton(Glyph.MARKER, label = "Marker") { state.toggleMarker(engine.playhead) }
                 }
                 // pinned at the bottom
                 RailDivider()

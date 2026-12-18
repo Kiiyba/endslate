@@ -115,12 +115,12 @@ fun Timeline(
     var lastTapId by remember { mutableStateOf<Long?>(null) }
     var lastTapAt by remember { mutableStateOf(0L) }
     fun tapLayer(id: Long) {
-        if (state.selectMode) { state.toggleSelect(id); return } // select mode: taps toggle
+        if (state.selectMode) { state.togglePick(id); return } // select mode: taps toggle (whole groups)
         val now = android.os.SystemClock.uptimeMillis()
         if (lastTapId == id && now - lastTapAt < 350) {
-            state.selectedId = id; onOpenLayer(); lastTapId = null
+            state.pick(id); onOpenLayer(); lastTapId = null
         } else {
-            state.selectedId = id; onTapOutsidePanel(); lastTapId = id; lastTapAt = now
+            state.pick(id); onTapOutsidePanel(); lastTapId = id; lastTapAt = now
         }
     }
 
@@ -190,6 +190,7 @@ fun Timeline(
             val candidates = buildList {
                 add(0L); add(playheadAt)
                 among.forEach { if (it.id !in ignore) { add(it.startMs); add(it.endMs) } }
+                addAll(state.markerTimes(except = ignore)) // markers are snap points too
             }
             val limit = snapPx / pxNow
             var best: Long? = null
@@ -216,7 +217,7 @@ fun Timeline(
                     if (header != null) header() else PlayheadClock(state, engine, Modifier.padding(start = 12.dp))
                 }
                 Ruler(
-                    px = px, scrollX = scrollX, fps = state.fps,
+                    px = px, scrollX = scrollX, fps = state.fps, markers = state.markers,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
@@ -344,7 +345,7 @@ fun Timeline(
                             onDragStart = {
                                 // Dragging a selected clip moves every selected clip together,
                                 // with whatever is linked to them.
-                                if (!state.isSelected(layer.id)) state.selectedId = layer.id
+                                if (!state.isSelected(layer.id)) state.pick(layer.id)
                                 group = state.withLinked(state.selection).mapNotNull { id -> state.find(id)?.let { id to it.startMs } }.toMap()
                                 origStart = state.find(layer.id)?.startMs ?: 0L
                                 playheadAt = engine.playhead
@@ -706,6 +707,24 @@ private fun ClipBar(
         if (layer.kind == LayerKind.AUDIO && layer.uri != null) {
             Waveform(layer, px, shift = shift, visibleFrom = -left, visibleTo = trackWidth - left)
         }
+        if (layer.group != 0L || layer.markers.isNotEmpty()) {
+            Canvas(Modifier.fillMaxSize()) {
+                // grouped: a stripe along the top, one colour per group
+                if (layer.group != 0L) {
+                    drawRect(groupColour(layer.group), size = androidx.compose.ui.geometry.Size(size.width, 3.dp.toPx()))
+                }
+                // clip markers: little flags hanging from the top edge
+                val m = 5.dp.toPx()
+                layer.markers.forEach { t ->
+                    val mx = t * px - shift
+                    if (mx in -m..size.width + m) {
+                        drawPath(androidx.compose.ui.graphics.Path().apply {
+                            moveTo(mx - m, 0f); lineTo(mx + m, 0f); lineTo(mx, m * 1.4f); close()
+                        }, Palette.Marker)
+                    }
+                }
+            }
+        }
         Text(
             if (layer.kind == LayerKind.TEXT) layer.text else layer.name,
             color = Color.White.copy(alpha = 0.92f), fontSize = 12.sp,
@@ -749,9 +768,20 @@ private fun Handle(modifier: Modifier, trimMode: Boolean = false) {
 }
 
 @Composable
-private fun Ruler(px: Float, scrollX: Float, fps: Float, modifier: Modifier) {
+private fun Ruler(px: Float, scrollX: Float, fps: Float, markers: List<Long>, modifier: Modifier) {
     val measurer = rememberTextMeasurer()
-    Canvas(modifier.background(Palette.Surface)) { drawRuler(px, scrollX, measurer, fps) }
+    Canvas(modifier.background(Palette.Surface)) {
+        drawRuler(px, scrollX, measurer, fps)
+        // timeline markers: flags along the bottom of the ruler
+        val m = 6.dp.toPx()
+        for (t in markers) {
+            val x = t * px - scrollX
+            if (x < -m || x > size.width + m) continue
+            drawPath(androidx.compose.ui.graphics.Path().apply {
+                moveTo(x - m, size.height - m * 1.6f); lineTo(x + m, size.height - m * 1.6f); lineTo(x, size.height); close()
+            }, Palette.Marker)
+        }
+    }
 }
 
 private val RulerLabelStyle = TextStyle(color = Palette.TextLo, fontSize = 10.sp)
@@ -825,4 +855,10 @@ private fun Waveform(layer: Layer, px: Float, shift: Float, visibleFrom: Float, 
             x += step
         }
     }
+}
+
+/** A colour for each group, so neighbouring groups can be told apart. */
+private fun groupColour(g: Long): Color {
+    val hues = listOf(0xFFF2C94C, 0xFF56CCF2, 0xFFBB6BD9, 0xFF6FCF97, 0xFFF2994A, 0xFFEB5757)
+    return Color(hues[(g % hues.size).toInt()])
 }

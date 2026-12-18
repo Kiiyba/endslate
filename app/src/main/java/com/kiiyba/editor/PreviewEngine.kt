@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -325,6 +326,7 @@ class PreviewEngine(context: Context) {
 
     fun play() {
         if (totalMs <= 0 || hibernating) return
+        shuttle = 0f
         scrubLayerId = null
         if (clock >= totalMs - 40) clock = 0.0
         playing = true
@@ -340,8 +342,44 @@ class PreviewEngine(context: Context) {
     }
 
     /** Called once per screen frame. */
+    // ---------- shuttle: hold the preview to fast-forward / rewind ----------
+    /** Current shuttle speed (×, negative = backwards); 0 when not shuttling. */
+    var shuttle by mutableFloatStateOf(0f); private set
+    private var shuttleHeldMs = 0L
+    private var sinceShuttleSeekMs = 0L
+
+    /** Start fast-forwarding (forward = true) or rewinding. It speeds up the longer it's held. */
+    fun startShuttle(forward: Boolean) {
+        pause()
+        shuttleHeldMs = 0L; sinceShuttleSeekMs = 0L
+        shuttle = if (forward) 2f else -2f
+    }
+
+    /** Finger lifted: stop dead, on an exact frame. */
+    fun stopShuttle() {
+        if (shuttle == 0f) return
+        shuttle = 0f
+        seek(clock.toLong())
+    }
+
+    private fun tickShuttle(dt: Long) {
+        shuttleHeldMs += dt
+        val speed = when { shuttleHeldMs > 3500 -> 8f; shuttleHeldMs > 1500 -> 4f; else -> 2f }
+        shuttle = if (shuttle > 0) speed else -speed
+        clock = (clock + dt * shuttle).coerceIn(0.0, totalMs.toDouble())
+        // The playhead moves every frame; the pictures catch up a few times a second
+        // (seeking every frame would just queue up seeks the decoders can't keep up with).
+        sinceShuttleSeekMs += dt
+        if (sinceShuttleSeekMs >= 120 || clock <= 0.0 || clock >= totalMs) {
+            sinceShuttleSeekMs = 0
+            arrange(seeking = true)
+        }
+        if (clock <= 0.0 || clock >= totalMs) stopShuttle()
+    }
+
     fun tick(deltaMs: Long) {
         settleScrub()
+        if (shuttle != 0f) { tickShuttle(deltaMs.coerceIn(0, 100)); return }
         if (!playing) return
         val dt = deltaMs.coerceIn(0, 100) // a stalled frame mustn't fling the clock forward
 
